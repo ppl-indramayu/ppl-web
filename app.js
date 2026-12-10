@@ -69,7 +69,7 @@
     pw: { old: '', n1: '', n2: '', err: '', busy: false, show: false }, pf: null, pfErr: '', pfBusy: false,
     shared: null, shForm: null, shSub: '', shKind: '', shDay: 0, histDate: null, numEdit: {}, syncing: false,
     dark: load('dark', false), order: load('order', []), zips: load('zips', []), reorder: false,
-    rk: null, pt: { dayOff: 0, data: null, busy: false, err: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, hm: null, hthumbs: {}, suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
+    rk: null, pt: { dayOff: 0, data: null, busy: false, err: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, hm: null, hthumbs: {}, lcsN: load('lcsn', {}), suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
   };
   // Yang tadinya "Mengirim" waktu app ditutup, balik jadi antre
   S.queue.forEach(function (x) { if (x.status === 'kirim') x.status = 'antre'; });
@@ -97,6 +97,7 @@
   const FICON = { Subfolder: 'f1', LCS: 'f4', Biasa: 'f0', Foto: 'f3', PMAAS: 'f2' };
   const LCS_KIND = ['Like', 'Comment', 'Share'];
   const KIND_IC = { Like: 'heart', Comment: 'chat', Share: 'shr' };
+  const lcsNo = (s) => { const m = String(s || '').match(/^LCS (\d+)$/); return m ? Number(m[1]) : 0; };
 
   /* ================= Derived data ================= */
   const forms = () => (S.cfg && S.cfg.forms) || [];
@@ -144,8 +145,34 @@
   function thumbFor(name) { const t = load('thumbs', {}); return t[name] || ''; }
   function units(date, f) {
     if (f.type === 'Subfolder') return { n: f.subs.filter((s) => items(date, f.name, s).length).length, max: f.subs.length };
-    if (f.type === 'LCS') { let n = 0; f.subs.forEach((s) => LCS_KIND.forEach((k) => { if (items(date, f.name, s, k).length) n++; })); return { n: n, max: f.subs.length * 3 }; }
+    if (f.type === 'LCS') return lcsUnits(date, f, items);
     return { n: items(date, f.name).length ? 1 : 0, max: 1 };
+  }
+  /** LCS boleh beda jumlahnya tiap hari: lengkap = 3 SS (Like, Comment, Share) tiap LCS yang diisi. */
+  function lcsUnits(date, f, src) {
+    const nos = {};
+    src(date, f.name).forEach((x) => { const no = lcsNo(x.sub); if (no) nos[no] = true; });
+    const list = Object.keys(nos);
+    let n = 0;
+    list.forEach((no) => LCS_KIND.forEach((k) => { if (src(date, f.name, 'LCS ' + no, k).length) n++; }));
+    return { n: n, max: Math.max(1, list.length) * 3 };
+  }
+  /** Kotak LCS yang tampil tanggal itu: bawaan dari admin (biasanya 3), bisa ditambah/dikurangi. */
+  function lcsSlots(date, f) {
+    let maxPakai = 0;
+    items(date, f.name).forEach((x) => { maxPakai = Math.max(maxPakai, lcsNo(x.sub)); });
+    const bawaan = Math.max(1, (f.subs && f.subs.length) || 3);
+    const atur = S.lcsN[date];
+    const n = Math.max(1, maxPakai, atur != null ? atur : bawaan);
+    const out = [];
+    for (let i = 1; i <= n; i++) out.push('LCS ' + i);
+    return { list: out, maxPakai: maxPakai };
+  }
+  function simpanLcsN(date, n) {
+    S.lcsN[date] = n;
+    const batas = addDays(today(), -10);
+    Object.keys(S.lcsN).forEach((d) => { if (d < batas) delete S.lcsN[d]; });
+    save('lcsn', S.lcsN);
   }
   function angka(date, form, desa) {
     const key = date + '|' + form + '|' + (desa || '');
@@ -561,7 +588,7 @@
   }
   function hUnits(date, f) {
     if (f.type === 'Subfolder') return { n: f.subs.filter((s) => hItems(date, f.name, s).length).length, max: f.subs.length };
-    if (f.type === 'LCS') { let n = 0; f.subs.forEach((s) => LCS_KIND.forEach((k) => { if (hItems(date, f.name, s, k).length) n++; })); return { n: n, max: f.subs.length * 3 }; }
+    if (f.type === 'LCS') return lcsUnits(date, f, hItems);
     return { n: hItems(date, f.name).length ? 1 : 0, max: 1 };
   }
   function hStats(date) {
@@ -585,6 +612,7 @@
     }, function () { hThumbJalan = false; batch.forEach((id) => { delete sudahMinta['h' + id]; }); });
   }
   function hTiles(list) {
+    list = list.map((x) => (x.thumb || !x.id || !S.hthumbs[x.id] ? x : Object.assign({}, x, { thumb: S.hthumbs[x.id] })));
     const kurang = list.filter((x) => x.id && !x.thumb).map((x) => x.id);
     if (kurang.length) setTimeout(function () { ambilHThumbs(kurang); }, 0);
     return '<div class="grid">' + list.map(function (x, k) {
@@ -722,13 +750,19 @@
     const date = addDays(today(), -S.dayOff);
     if (f.type === 'Subfolder' || f.type === 'LCS') {
       let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
-      h += '<div class="sub">' + (f.type === 'LCS' ? 'Tiap folder isinya 3 screenshot: Like, Comment, Share' : 'Tiap folder isinya screenshot' + (f.numsSub ? '. ' + esc(f.numsSub) + ' juga ada kolom angka' : '')) + '</div>';
-      f.subs.forEach(function (s) {
+      h += '<div class="sub">' + (f.type === 'LCS' ? 'Tiap LCS isinya 3 screenshot: Like, Comment, Share. Jumlah LCS boleh beda tiap hari.' : 'Tiap folder isinya screenshot' + (f.numsSub ? '. ' + esc(f.numsSub) + ' juga ada kolom angka' : '')) + '</div>';
+      const L = f.type === 'LCS' ? lcsSlots(date, f) : null;
+      (L ? L.list : f.subs).forEach(function (s) {
         let prog;
         if (f.type === 'LCS') { const n = LCS_KIND.filter((k) => items(date, f.name, s, k).length).length; prog = n + '/3 Screenshot'; }
         else { const n = items(date, f.name, s).length; prog = n ? n + ' Screenshot' : 'Belum ada'; }
         h += '<button class="folder g" data-act="evSub" data-arg="' + esc(s) + '"><div class="icbox" style="background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic('folder', 22) + '</div><div class="grow col" style="gap:2px"><div class="t15 b">' + esc(s) + '</div><div class="t12 muted">' + prog + '</div></div>' + ic('chev', 18) + '</button>';
       });
+      if (L) {
+        h += '<div class="row" style="gap:8px"><button class="sec" data-act="lcsTambah" style="flex:1;width:auto;min-width:0;display:flex;align-items:center;justify-content:center;gap:8px">' + ic('plus', 18) + 'Tambah LCS</button>'
+          + (L.list.length > 1 && L.list.length > L.maxPakai ? '<button class="sec" data-act="lcsKurang" style="flex:0 0 auto;width:auto;padding:0 16px;color:var(--pink)">Hapus ' + esc(L.list[L.list.length - 1]) + '</button>' : '') + '</div>';
+        if (L.list.length > 1 && L.list.length <= L.maxPakai) h += '<div class="t11 muted">LCS yang udah ada screenshot-nya nggak bisa dihapus dari sini. Hapus dulu gambarnya kalau salah.</div>';
+      }
       return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
     }
     return vFlat(f, null, date);
@@ -952,7 +986,12 @@
     h += '<div class="row" style="gap:8px;overflow-x:auto">' + L.slice(0, 6).map((x) => '<div class="tile" style="width:56px;flex-shrink:0;aspect-ratio:3/4">' + (x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '') + '</div>').join('') + '</div>';
     h += '<div class="t12 sb muted">Tanggal laporan</div>' + '<div class="tabs">' + [0, 1, 2, 3, 4, 5, 6].map((i) => { const d = addDays(today(), -i); return '<button data-act="shDay" data-arg="' + i + '" class="' + (S.shDay === i ? 'on' : '') + '">' + (i === 0 ? 'Hari ini' : HR[parseD(d).getDay()] + ' ' + parseD(d).getDate()) + '</button>'; }).join('') + '</div>';
     h += '<div class="t12 sb muted">Folder</div><div class="col" style="gap:8px">' + fs.map((x, i) => '<button class="folder g" style="padding:10px 12px;' + (x.name === S.shForm ? 'outline:2px solid var(--accent)' : '') + '" data-act="shForm" data-arg="' + esc(x.name) + '"><div class="icbox" style="width:36px;height:36px;border-radius:12px;background:' + TT[i % 5] + ';color:' + TC[i % 5] + '">' + ic('folder', 18) + '</div><div class="grow t14 b">' + esc(x.name) + '</div>' + (x.name === S.shForm ? '<span style="color:var(--accent)">' + ic('check', 18) + '</span>' : '') + '</button>').join('') + '</div>';
-    if (f && (f.type === 'Subfolder' || f.type === 'LCS')) h += '<div class="t12 sb muted">' + (f.type === 'LCS' ? 'LCS ke berapa' : 'Sub-folder') + '</div><div class="tabs">' + f.subs.map((s) => '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + esc(s) + '</button>').join('') + '</div>';
+    if (f && f.type === 'LCS') {
+      const L = lcsSlots(addDays(today(), -S.shDay), f).list;
+      const opsi = L.concat(['LCS ' + (L.length + 1)]);
+      h += '<div class="t12 sb muted">LCS ke berapa</div><div class="tabs" style="flex-wrap:wrap">' + opsi.map((s, i) => '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + (i === opsi.length - 1 ? 'LCS baru (' + (i + 1) + ')' : esc(s)) + '</button>').join('') + '</div>';
+    }
+    if (f && f.type === 'Subfolder') h += '<div class="t12 sb muted">Sub-folder</div><div class="tabs">' + f.subs.map((s) => '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + esc(s) + '</button>').join('') + '</div>';
     if (f && f.type === 'Foto') {
       const dshare = addDays(today(), -S.shDay);
       const nos = kunNos(dshare, f);
@@ -1226,7 +1265,7 @@
       if (!q) return;
       v = { qid: q.qid, name: '', kb: q.kb, status: q.status, err: q.err || '', src: q.file ? 'file://' + q.file : q.thumb, loading: false, date: q.date, form: q.form, sub: q.sub || '' };
     }
-    v.kind = kind; v.zoom = false; v.anim = true; v.confirm = false; v.busy = false;
+    v.kind = kind; v.zs = { s: 1, x: 0, y: 0 }; v.anim = true; v.confirm = false; v.busy = false;
     if (!v.qid) v.err = '';
     S.viewer = v; render();
     if (v.loading) {
@@ -1240,6 +1279,69 @@
       });
     }
   }
+  /* Zoom gambar: cubit 2 jari, geser 1 jari kalau udah diperbesar, ketuk 2x buat perbesar/balik. */
+  function pasangZoom() {
+    const box = document.getElementById('vimg');
+    const img = box && box.querySelector('img');
+    if (!img || !S.viewer) return;
+    const z = S.viewer.zs || (S.viewer.zs = { s: 1, x: 0, y: 0 });
+    const jari = new Map();
+    let awal = null, tapT = 0, tapX = 0, tapY = 0;
+    const pas = function () {
+      const w = img.offsetWidth * z.s, h = img.offsetHeight * z.s;
+      const mx = Math.max(0, (w - box.clientWidth) / 2), my = Math.max(0, (h - box.clientHeight) / 2);
+      z.x = Math.max(-mx, Math.min(mx, z.x)); z.y = Math.max(-my, Math.min(my, z.y));
+      if (z.s <= 1.01) { z.s = 1; z.x = 0; z.y = 0; }
+    };
+    const terap = function (halus) {
+      img.style.transition = halus ? 'transform .2s ease' : 'none';
+      img.style.transform = 'translate(' + z.x + 'px,' + z.y + 'px) scale(' + z.s + ')';
+    };
+    const tengah = function (e) { const r = box.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
+    terap(false);
+    box.addEventListener('pointerdown', function (e) {
+      try { box.setPointerCapture(e.pointerId); } catch (x) { /* */ }
+      jari.set(e.pointerId, tengah(e));
+      const p = Array.from(jari.values());
+      if (p.length === 2) awal = { d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1, c: { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }, s: z.s, x: z.x, y: z.y };
+      else if (p.length === 1) awal = { geser: p[0], x: z.x, y: z.y };
+    });
+    box.addEventListener('pointermove', function (e) {
+      if (!jari.has(e.pointerId)) return;
+      jari.set(e.pointerId, tengah(e));
+      const p = Array.from(jari.values());
+      if (p.length === 2 && awal && awal.d) {
+        const d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+        const c = { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 };
+        const s = Math.max(1, Math.min(5, awal.s * d / awal.d));
+        z.x = c.x - (awal.c.x - awal.x) * (s / awal.s); z.y = c.y - (awal.c.y - awal.y) * (s / awal.s); z.s = s;
+        terap(false);
+      } else if (p.length === 1 && awal && awal.geser && z.s > 1) {
+        z.x = awal.x + p[0].x - awal.geser.x; z.y = awal.y + p[0].y - awal.geser.y;
+        terap(false);
+      }
+    });
+    const lepas = function (e) {
+      if (!jari.has(e.pointerId)) return;
+      const t0 = jari.get(e.pointerId);
+      jari.delete(e.pointerId);
+      if (jari.size === 1) { const q = Array.from(jari.values())[0]; awal = { geser: q, x: z.x, y: z.y }; return; }
+      if (jari.size) return;
+      const gerak = awal && awal.geser ? Math.hypot(t0.x - awal.geser.x, t0.y - awal.geser.y) : 99;
+      awal = null;
+      if (e.type === 'pointerup' && gerak < 10) {
+        const now = Date.now();
+        if (now - tapT < 320 && Math.hypot(t0.x - tapX, t0.y - tapY) < 40) {
+          if (z.s > 1) { z.s = 1; z.x = 0; z.y = 0; } else { z.s = 2.5; z.x = -t0.x * 1.5; z.y = -t0.y * 1.5; }
+          tapT = 0; pas(); terap(true); return;
+        }
+        tapT = now; tapX = t0.x; tapY = t0.y;
+      }
+      pas(); terap(true);
+    };
+    box.addEventListener('pointerup', lepas);
+    box.addEventListener('pointercancel', lepas);
+  }
   function viewer() {
     const v = S.viewer;
     if (!v) return '';
@@ -1248,11 +1350,11 @@
     v.anim = false;
     let h = '<div class="' + cls + '" role="dialog" aria-modal="true" aria-label="Lihat screenshot">';
     h += '<div class="vtop"><button class="vbtn" data-act="pvClose" aria-label="Tutup">' + ic('x', 22) + '</button><div class="grow col" style="gap:1px;min-width:0"><div class="t13 b ell">' + esc(v.name || (v.kind ? v.kind : 'Screenshot')) + '</div><div class="t11" style="opacity:.7">' + esc((v.kb ? v.kb + ' KB · ' : '') + st) + '</div></div></div>';
-    h += '<div class="vimg' + (v.zoom ? ' z' : '') + '" data-act="pvZoom">' + (v.src ? '<img src="' + esc(v.src) + '" alt="Screenshot">' : '<div class="t13" style="color:#fff;opacity:.7">Gambar belum ada di HP ini</div>') + '</div>';
+    h += '<div class="vimg" id="vimg">' + (v.src ? '<img src="' + esc(v.src) + '" alt="Screenshot" draggable="false">' : '<div class="t13" style="color:#fff;opacity:.7">Gambar belum ada di HP ini</div>') + '</div>';
     h += '<div class="vfoot">';
     if (v.loading) h += '<div class="vnote"><span class="spin"></span>Lagi ambil gambar asli dari Drive…</div>';
     else if (v.err) h += '<div class="vnote">' + esc(v.err) + '</div>';
-    else h += '<div class="vnote">' + (v.zoom ? 'Tap gambar buat balik' : 'Tap gambar buat zoom') + '</div>';
+    else h += '<div class="vnote">Cubit buat zoom, ketuk 2x buat perbesar/balik</div>';
     if (v.confirm) {
       h += '<div class="vconfirm"><div class="t14 b">Hapus screenshot ini?</div><div class="t12" style="opacity:.75">' + (v.id ? 'File di Drive ikut dibuang ke Sampah.' : 'Belum terkirim, langsung dihapus dari antrean.') + '</div><div class="row" style="gap:8px"><button class="vghost grow" data-act="pvNo">Batal</button><button class="vdanger grow" data-act="pvDelYes" ' + (v.busy ? 'disabled' : '') + '>' + (v.busy ? '<span class="spin"></span>' : 'Hapus') + '</button></div></div>';
     } else if (v.ro && v.id) {
@@ -1303,6 +1405,7 @@
     if (sc2) sc2.scrollTop = top;
     lastView = S.view;
     if (Object.keys(perluThumb).length) { clearTimeout(thumbT); thumbT = setTimeout(ambilThumbs, 400); }
+    if (S.viewer) pasangZoom();
     if (focusKey) {
       const el = root.querySelector('[data-bind="' + focusKey + '"],[data-num="' + focusKey + '"],[data-kun="' + focusKey + '"],[data-pm="' + focusKey + '"]');
       if (el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* select */ } }
@@ -1342,6 +1445,8 @@
       S.data.kunjungan = (S.data.kunjungan || []).filter((k) => !(k.date === d && Number(k.no) === Number(n)));
       persist(); flush(); render(); toast('Kunjungan ' + n + ' dihapus');
     },
+    lcsTambah: () => { const d = addDays(today(), -S.dayOff); const f = forms().find((x) => x.name === S.evForm); if (!f) return; simpanLcsN(d, lcsSlots(d, f).list.length + 1); render(); },
+    lcsKurang: () => { const d = addDays(today(), -S.dayOff); const f = forms().find((x) => x.name === S.evForm); if (!f) return; const L = lcsSlots(d, f); if (L.list.length > 1 && L.list.length > L.maxPakai) { simpanLcsN(d, L.list.length - 1); render(); } },
     pickPm: (n) => { const f = forms().find((x) => x.name === S.evForm); if (f) pickAndQueue(f, 'PMAAS ' + n, '', true); },
     pmTambah: () => { const d = addDays(today(), -S.dayOff); S.pmTambah[d] = (S.pmTambah[d] || 0) + 1; render(); },
     pmHapus: (n) => {
@@ -1385,7 +1490,7 @@
         toast(r && r.ok ? 'Tersimpan di ' + (r.folder || 'Download') : (r && r.err) || 'Gagal nyimpen gambar');
       });
     },
-    pvZoom: () => { if (S.viewer && S.viewer.src) { S.viewer.zoom = !S.viewer.zoom; render(); } },
+
     pvReplace: () => {
       const v = S.viewer; if (!v) return;
       const f = forms().find((x) => x.name === v.form); S.viewer = null; render();
@@ -1523,6 +1628,7 @@
   let splashEl = null, splashT0 = 0;
   function bunyiPembuka() {
     if (WEB) return;
+    try { if (N.bunyi) return N.bunyi(); } catch (e) { /* app lama */ }
     try { const a = new Audio('towewew.mp3'); a.volume = 0.8; const pr = a.play(); if (pr && pr.catch) pr.catch(function () { /* diblok */ }); } catch (e) { /* */ }
   }
   function splashMulai() {
