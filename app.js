@@ -1,0 +1,1584 @@
+/* PPL - aplikasi laporan harian penyuluh. Tampilan + logika (WebView). */
+(function () {
+  'use strict';
+
+  /* ================= Native bridge ================= */
+  const N = window.PPLNative || window.MockNative;
+  const WEB = !!(N && N.isWeb);
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const STANDALONE = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  let reqN = 0;
+  const waiting = {};
+  function b64json(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  }
+  window.__resp = function (id, b64) {
+    const cb = waiting[id];
+    delete waiting[id];
+    if (!cb) return;
+    let r;
+    try { r = b64json(b64); } catch (e) { r = { ok: false, err: 'Balasan server tidak terbaca', net: true }; }
+    cb(r);
+  };
+  window.__picked = function (id, json) {
+    const cb = waiting[id];
+    delete waiting[id];
+    if (cb) cb(typeof json === 'string' ? JSON.parse(json || '[]') : json || []);
+  };
+  function nativeCall(fn, wait) {
+    return new Promise(function (res) {
+      const id = String(++reqN);
+      // Jaga-jaga kalau jawaban dari HP tidak pernah datang: jangan sampai antrean macet selamanya
+      const t = wait && setTimeout(function () { if (waiting[id]) { delete waiting[id]; res({ ok: false, net: true, server: true, err: 'Server lagi bermasalah (nggak ada jawaban)' }); } }, wait);
+      waiting[id] = function (v) { if (t) clearTimeout(t); res(v); };
+      fn(id);
+    });
+  }
+  function api(action, params) {
+    const body = Object.assign({ action: action, token: S.token }, params || {});
+    return nativeCall(function (id) { N.post(id, JSON.stringify(body)); }, 200000).then(handleApi);
+  }
+  function handleApi(r) {
+    if (r && r.net && r.server) { setOnline(true); if (S.srv !== r.err) { S.srv = r.err; render(); } const e = new Error(r.err); e.net = true; e.server = true; throw e; }
+    if (r && r.net) { setOnline(false); const e = new Error(r.err || 'offline'); e.net = true; throw e; }
+    setOnline(true);
+    if (S.srv) { S.srv = ''; render(); }
+    if (!r || !r.ok) {
+      if (r && r.code === 'AUTH' && S.token) { forceLogout('Sesi habis, masuk lagi ya'); }
+      if (r && r.code === 'MUST_CHANGE') { go('mustchange', true); }
+      const e = new Error((r && r.err) || 'Gagal, coba lagi');
+      e.code = r && r.code;
+      throw e;
+    }
+    return r;
+  }
+
+  /* ================= State ================= */
+  const LS = window.localStorage;
+  const load = (k, d) => { try { const v = LS.getItem('ppl_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+  const save = (k, v) => { try { LS.setItem('ppl_' + k, JSON.stringify(v)); } catch (e) { /* penuh */ } };
+
+  const S = {
+    view: 'boot', hist: [], token: load('token', null) || sessionTokenGet(), me: load('me', null), cfg: load('cfg', null),
+    data: Object.assign({ checks: [], eviden: [], angka: [], kunjungan: [], pmaas: [] }, load('data', {})), queue: load('queue', []), ops: load('ops', []),
+    dayOff: 0, evForm: null, evSub: null, ltW: 0, dialog: null, toast: '', toastT: null, online: true,
+    login: { u: load('lastUser', ''), p: '', show: false, remember: true, err: '', busy: false }, tempPw: '',
+    pw: { old: '', n1: '', n2: '', err: '', busy: false, show: false }, pf: null, pfErr: '', pfBusy: false,
+    shared: null, shForm: null, shSub: '', shKind: '', shDay: 0, histDate: null, numEdit: {}, syncing: false,
+    dark: load('dark', false), order: load('order', []), zips: load('zips', []), reorder: false,
+    rk: null, pt: { dayOff: 0, data: null, busy: false, err: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, hm: null, hthumbs: {}, suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
+  };
+  // Yang tadinya "Mengirim" waktu app ditutup, balik jadi antre
+  S.queue.forEach(function (x) { if (x.status === 'kirim') x.status = 'antre'; });
+  function sessionTokenGet() { try { return sessionStorage.getItem('ppl_token'); } catch (e) { return null; } }
+
+  /* ================= Utils ================= */
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ic = (n, s) => '<svg width="' + (s || 20) + '" height="' + (s || 20) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (IC[n] || '') + '</svg>';
+  const pad = (n) => ('0' + n).slice(-2);
+  const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const today = () => ymd(new Date());
+  const addDays = (s, n) => { const p = s.split('-').map(Number); return ymd(new Date(p[0], p[1] - 1, p[2] + n)); };
+  const parseD = (s) => { const p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); };
+  const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const HR = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+  const BLN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const longDate = (s) => { const d = parseD(s); return HARI[d.getDay()] + ', ' + d.getDate() + ' ' + BLN[d.getMonth()] + ' ' + d.getFullYear(); };
+  const shortDate = (s) => { const d = parseD(s); return d.getDate() + ' ' + BLN[d.getMonth()].slice(0, 3); };
+  const dmy = (s) => s.split('-').reverse().join('-');
+  const dayLabel = (s) => (s === today() ? 'Hari ini' : s === addDays(today(), -1) ? 'Kemarin' : HARI[parseD(s).getDay()] + ', ' + shortDate(s));
+  const code = (s) => String(s).replace(/[^0-9A-Za-z]/g, '');
+  const dots = (t) => String(t).replace(':', '.');
+  const TC = ['var(--c0)', 'var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)'];
+  const TT = ['var(--t0)', 'var(--t1)', 'var(--t2)', 'var(--t3)', 'var(--t4)'];
+  const FICON = { Subfolder: 'f1', LCS: 'f4', Biasa: 'f0', Foto: 'f3', PMAAS: 'f2' };
+  const LCS_KIND = ['Like', 'Comment', 'Share'];
+  const KIND_IC = { Like: 'heart', Comment: 'chat', Share: 'shr' };
+
+  /* ================= Derived data ================= */
+  const forms = () => (S.cfg && S.cfg.forms) || [];
+  const formIdx = (name) => forms().findIndex((f) => f.name === name);
+  const fColor = (name) => TC[Math.max(0, formIdx(name)) % 5];
+  const fTint = (name) => TT[Math.max(0, formIdx(name)) % 5];
+  const fIcon = (f, i) => (f.name === 'G-form PMAAS' ? 'f2' : FICON[f.type] || ['f1', 'f4', 'f0', 'f2', 'f3'][i % 5]);
+  const unitWord = (f) => (f.type === 'Foto' ? 'Foto' : 'Screenshot');
+  const isAdmin = () => !!(S.me && S.me.peran === 'Admin BPP');
+  /** Daftar form sesuai urutan yang diatur di HP ini (tahan kartu form di Laporan). */
+  function formsUrut() {
+    const fs = forms().slice();
+    const o = S.order || [];
+    return fs.sort((a, b) => { const ia = o.indexOf(a.name), ib = o.indexOf(b.name); return (ia < 0 ? 99 + formIdx(a.name) : ia) - (ib < 0 ? 99 + formIdx(b.name) : ib); });
+  }
+  const fmtAngka = (n) => String(Math.round(Number(n || 0) * 100) / 100).replace('.', ',');
+  function cmpVer(a, b) {
+    const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; }
+    return 0;
+  }
+  function appVer() { try { return N.version() || ''; } catch (e) { return ''; } }
+  /** Avatar: karakter pilihan, atau inisial nama. */
+  function avHtml(m, cls) {
+    m = m || {};
+    const k = m.avatar && window.AVS && window.AVS[m.avatar];
+    return '<div class="av ' + (cls || '') + '"' + (k ? ' style="border-color:var(--glass-b)"' : '') + '>' + (k ? k[1] : esc(initials(m.nama))) + '</div>';
+  }
+
+  function isDone(date, form) {
+    const op = S.ops.slice().reverse().find((o) => o.action === 'check' && o.date === date && o.form === form);
+    if (op) return op.done;
+    const c = S.data.checks.find((x) => x.date === date && x.form === form);
+    return !!(c && c.done);
+  }
+  function items(date, form, sub, kind) {
+    const ganti = S.queue.filter((x) => x.replace).map((x) => x.replace);
+    const srv = S.data.eviden.filter((e) => ganti.indexOf(e.id) < 0 && e.date === date && e.form === form && (sub == null || String(e.sub || '') === sub) && (kind == null || e.kind === kind))
+      .map((e) => ({ name: e.name, kb: e.kb, id: e.id, status: 'ok', thumb: thumbFor(e.name), sub: e.sub || '' }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const q = S.queue.filter((x) => x.date === date && x.form === form && (sub == null || (x.sub || '') === sub) && (kind == null || x.kind === kind))
+      .map((x) => ({ name: x.name || '', kb: x.kb, status: x.status, err: x.err, thumb: x.thumb, qid: x.qid, sub: x.sub || '' }));
+    return srv.concat(q);
+  }
+  function thumbFor(name) { const t = load('thumbs', {}); return t[name] || ''; }
+  function units(date, f) {
+    if (f.type === 'Subfolder') return { n: f.subs.filter((s) => items(date, f.name, s).length).length, max: f.subs.length };
+    if (f.type === 'LCS') { let n = 0; f.subs.forEach((s) => LCS_KIND.forEach((k) => { if (items(date, f.name, s, k).length) n++; })); return { n: n, max: f.subs.length * 3 }; }
+    return { n: items(date, f.name).length ? 1 : 0, max: 1 };
+  }
+  function angka(date, form, desa) {
+    const key = date + '|' + form + '|' + (desa || '');
+    if (S.numEdit[key]) return S.numEdit[key];
+    const op = S.ops.slice().reverse().find((o) => o.action === 'angka' && o.date === date && o.form === form && (o.desa || '') === (desa || ''));
+    if (op) return op.values;
+    const a = S.data.angka.find((x) => x.date === date && x.form === form && String(x.desa || '') === (desa || ''));
+    return a ? a.values : ['', '', '', ''];
+  }
+  /** Isian kunjungan tanggal itu (yang belum terkirim ikut dihitung). */
+  function kunjunganTgl(date) {
+    const map = {};
+    (S.data.kunjungan || []).filter((k) => k.date === date).forEach((k) => { map[k.no] = Object.assign({}, k); });
+    S.ops.forEach(function (o) {
+      if (o.date !== date) return;
+      if (o.action === 'kunjungan') map[o.no] = { date: date, no: o.no, judul: o.judul, poktan: o.poktan, desa: o.desa, peserta: Number(o.peserta || 0) };
+      if (o.action === 'hapusKunjungan') delete map[o.no];
+    });
+    Object.keys(S.kunEdit).forEach(function (key) { const p = key.split('|'); if (p[0] === date) map[p[1]] = Object.assign({ date: date, no: Number(p[1]) }, map[p[1]] || {}, S.kunEdit[key]); });
+    return map;
+  }
+  /** Nomor-nomor kunjungan yang tampil: yang ada isian, ada foto, atau baru ditambah. */
+  function kunNos(date, f) {
+    const set = {};
+    Object.keys(kunjunganTgl(date)).forEach((n) => { set[n] = true; });
+    if (f) items(date, f.name).forEach(function (x) { const m = String(x.sub || '').match(/^Kunjungan (\d+)$/); set[m ? m[1] : 1] = true; });
+    const tambah = S.kunTambah[date] || 0;
+    let nos = Object.keys(set).map(Number);
+    let max = nos.length ? Math.max.apply(null, nos) : 0;
+    for (let i = 0; i < tambah; i++) nos.push(++max);
+    if (!nos.length) nos = [1];
+    return nos.sort((a, b) => a - b);
+  }
+  function deadlineState(f, done) {
+    const dl = f.deadline;
+    if (done) return { text: 'Selesai, mantap', color: 'var(--accent)' };
+    if (!dl) return { text: 'Hari ini', color: 'var(--muted)' };
+    const p = dl.split(':').map(Number);
+    const now = new Date(), d = new Date(); d.setHours(p[0], p[1], 0, 0);
+    const mins = (d - now) / 60000;
+    if (mins < 0) return { text: 'Telat, lewat ' + dots(dl), color: 'var(--pink)' };
+    if (mins <= 60) return { text: 'Segera, batas ' + dots(dl), color: 'var(--warn)' };
+    return { text: 'Batas ' + dots(dl), color: 'var(--muted)' };
+  }
+
+  /* ================= Navigation ================= */
+  const TABS = ['today', 'eviden', 'profile', 'pantau'];
+  function go(view, replace) {
+    if (!replace && S.view !== view) S.hist.push(S.view);
+    if (TABS.indexOf(view) >= 0) S.hist = [];
+    S.view = view;
+    render(true);
+  }
+  function back() {
+    if (S.viewer) { S.viewer = null; return render(); }
+    if (S.dialog === 'update' && S.upd && S.upd.required) return true;
+    if (S.dialog) { S.dialog = null; return render(); }
+    if (S.reorder) { S.reorder = false; return render(); }
+    if (WEB && (S.view === 'landing' || S.view === 'today' || S.view === 'mustchange')) return true;
+    if (['landing'].indexOf(S.view) >= 0) { S.dialog = 'exit'; return render(); }
+    if (S.view === 'login') return go('landing', true);
+    if (S.view === 'mustchange') { S.dialog = 'exit'; return render(); }
+    if (S.view === 'today') { S.dialog = 'exit'; return render(); }
+    if (S.view === 'share') { S.shared = null; }
+    if (S.hist.length) { S.view = S.hist.pop(); return render(true); }
+    if (TABS.indexOf(S.view) >= 0) return go('today');
+    go('today');
+  }
+  window.pplBack = function () { back(); return true; };
+
+  function toast(t, ms) {
+    S.toast = t;
+    clearTimeout(S.toastT);
+    S.toastT = setTimeout(function () { S.toast = ''; render(); }, ms || 3200);
+    render();
+  }
+  function setOnline(v) { if (S.online !== v) { S.online = v; render(); } }
+
+  /* ================= Sync ================= */
+  function persist() { save('data', S.data); save('queue', S.queue); save('ops', S.ops); }
+  /** Terima paket profil + form + data dari server (dipakai login dan saat app dibuka). */
+  function terimaBekal(r) {
+    if (r.me) { S.me = r.me; save('me', r.me); }
+    if (r.cfg) { S.cfg = r.cfg; save('cfg', r.cfg); }
+    if (r.data) { S.data = { checks: r.data.checks, eviden: r.data.eviden, angka: r.data.angka, kunjungan: r.data.kunjungan || [], pmaas: r.data.pmaas || [] }; persist(); }
+    if (r.zips) { S.zips = r.zips; save('zips', r.zips); }
+  }
+  function refreshAll() {
+    if (!S.token) return Promise.resolve();
+    return api('boot').then(function (r) { terimaBekal(r); schedule(); render(); cekUpdate(false); })
+      .catch(function (e) { if (!e.net && e.code !== 'MUST_CHANGE') toast(e.message); });
+  }
+  // Bangunin server duluan pas layar masuk dibuka, biar pas pencet Masuk udah nggak "tidur"
+  let dibangunin = false;
+  function bangunin() {
+    if (dibangunin) return;
+    dibangunin = true;
+    try { nativeCall(function (id) { N.post(id, JSON.stringify({ action: 'ping' })); }, 60000); } catch (e) { /* */ }
+  }
+  function refreshData() {
+    return api('myData', { from: addDays(today(), -7), to: today() }).then(function (r) {
+      S.data = { checks: r.checks, eviden: r.eviden, angka: r.angka, kunjungan: r.kunjungan || [], pmaas: r.pmaas || [] };
+      persist();
+      render();
+    });
+  }
+  function flush() {
+    if (S.syncing || !S.token) return Promise.resolve();
+    S.syncing = true;
+    const step = function () {
+      const op = S.ops[0];
+      if (op) {
+        const p = Object.assign({}, op); delete p.action; delete p.t;
+        // Hapus op yang barusan terkirim aja (bisa jadi udah diganti isian yang lebih baru selama nunggu)
+        return api(op.action, p).then(function () { S.ops = S.ops.filter((x) => x !== op); persist(); return step(); }, function (e) {
+          if (e.net || e.code === 'AUTH' || e.code === 'MUST_CHANGE') throw e;
+          // Ditolak server (mis. desa bukan wilayah binaan): buang biar antrean nggak macet
+          S.ops = S.ops.filter((x) => x !== op); persist(); toast(e.message);
+          return step();
+        });
+      }
+      const q = S.queue.find((x) => x.status === 'antre' || x.status === 'kirim');
+      if (!q) return refreshData();
+      try { if (N.keepAwake) N.keepAwake(true); } catch (e) { /* */ }
+      q.status = 'kirim'; persist(); render();
+      const meta = { action: 'upload', token: S.token, date: q.date, form: q.form, sub: q.sub || '', kind: q.kind || '' };
+      if (q.replace) meta.replace = q.replace;
+      meta.uid = q.qid;
+      return nativeCall(function (id) { N.upload(id, q.file, JSON.stringify(meta)); }, 200000).then(handleApi).then(function (r) {
+        const th = load('thumbs', {}); th[r.name] = q.thumb; save('thumbs', th);
+        if (q.kind) S.data.eviden = S.data.eviden.filter((e) => !(e.date === q.date && e.form === q.form && e.sub === (q.sub || '') && e.kind === q.kind));
+        if (q.replace) S.data.eviden = S.data.eviden.filter((e) => e.id !== q.replace);
+        q.err = '';
+        S.data.eviden.push({ date: q.date, form: q.form, sub: q.sub || '', kind: q.kind || '', name: r.name, id: r.id, kb: r.kb });
+        S.queue = S.queue.filter((x) => x.qid !== q.qid);
+        try { N.remove(q.file); } catch (e) { /* abaikan */ }
+        persist(); render();
+        return step();
+      }, function (e) {
+        if (e.net) { q.status = 'antre'; q.err = e.server ? e.message : ''; persist(); throw e; }
+        q.status = 'gagal'; q.err = e.message; persist(); render();
+        return step();
+      });
+    };
+    return step().catch(function () { /* offline, coba lagi nanti */ }).then(function () { S.syncing = false; try { if (N.keepAwake) N.keepAwake(false); } catch (e) { /* */ } render(); schedule(); });
+  }
+  setInterval(function () { if (S.token && (S.ops.length || S.queue.some((x) => x.status === 'antre'))) flush(); }, 30000);
+  setInterval(function () { if (!document.activeElement || document.activeElement.tagName !== 'INPUT') render(); }, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.token) { flush(); refreshAll(); } });
+
+  function schedule() {
+    if (!S.cfg) return;
+    const t = today();
+    const payload = {
+      date: t, forms: forms().map((f) => ({ name: f.name, deadline: f.deadline })), done: forms().filter((f) => isDone(t, f.name)).map((f) => f.name),
+      admin: isAdmin(), token: isAdmin() ? S.token : '', zips: (S.zips || []).map((z) => ({ label: z.label, hapus: z.hapus })),
+    };
+    try { N.reminders(JSON.stringify(payload)); } catch (e) { /* abaikan */ }
+  }
+
+  /* ================= Actions ================= */
+  function forceLogout(msg) {
+    S.token = null; LS.removeItem('ppl_token'); try { sessionStorage.removeItem('ppl_token'); } catch (e) { /* */ }
+    S.me = null; S.data = { checks: [], eviden: [], angka: [], kunjungan: [], pmaas: [] }; S.queue = []; S.hm = null; S.ops = []; persist(); save('me', null);
+    S.zips = []; save('zips', []); S.pt = { dayOff: 0, data: null, busy: false, err: '' }; S.pd = null; S.rk = null;
+    try { N.reminders(JSON.stringify({ date: today(), forms: [], done: [] })); } catch (e) { /* */ }
+    S.hist = []; S.view = 'landing'; S.dialog = null;
+    if (msg) S.login.err = msg;
+    render(true);
+  }
+  function doLogin() {
+    const L = S.login;
+    if (!L.u.trim() || !L.p) { L.err = 'Isi username sama password dulu ya'; return render(); }
+    L.busy = true; L.err = ''; render();
+    api('login', { username: L.u.trim(), password: L.p }).then(function (r) {
+      S.token = r.token; terimaBekal(r);
+      save('lastUser', L.u.trim());
+      if (L.remember) save('token', r.token); else { LS.removeItem('ppl_token'); try { sessionStorage.setItem('ppl_token', r.token); } catch (e) { /* */ } }
+      S.tempPw = L.p; L.p = ''; L.busy = false;
+      try { N.askNotif(); } catch (e) { /* */ }
+      if (r.mustChange) { S.pw = { old: S.tempPw, n1: '', n2: '', err: '', busy: false, show: false }; go('mustchange', true); return; }
+      go('today'); schedule();
+      if (!r.cfg) refreshAll();
+    }, function (e) {
+      L.busy = false; L.err = e.net ? 'Nggak ada internet, coba lagi pas ada sinyal' : e.message; render();
+    });
+  }
+  function doChangePw(forced) {
+    const P = S.pw;
+    if (!forced && !P.old) { P.err = 'Isi password lama dulu'; return render(); }
+    if (P.n1.length < 6) { P.err = 'Password baru minimal 6 karakter'; return render(); }
+    if (P.n1 !== P.n2) { P.err = 'Ulangi password belum sama'; return render(); }
+    P.busy = true; P.err = ''; render();
+    api('changePassword', { old: forced ? S.tempPw : P.old, new: P.n1 }).then(function (r) {
+      S.me = r.me; save('me', r.me); S.tempPw = ''; S.pw = { old: '', n1: '', n2: '', err: '', busy: false, show: false };
+      toast('Password baru tersimpan');
+      if (forced) { go('today', true); refreshAll(); } else back();
+    }, function (e) { P.busy = false; P.err = e.net ? 'Nggak ada internet' : e.message; render(); });
+  }
+  function toggleCheck(name) {
+    const t = today();
+    const now = new Date();
+    const v = !isDone(t, name);
+    S.ops = S.ops.filter((o) => !(o.action === 'check' && o.date === t && o.form === name));
+    S.ops.push({ action: 'check', date: t, form: name, done: v, at: pad(now.getHours()) + ':' + pad(now.getMinutes()) });
+    persist(); render(); schedule(); flush();
+  }
+  function pickAndQueue(f, sub, kind, multiple, replace, dateFix) {
+    const date = dateFix || addDays(today(), -S.dayOff);
+    try { if (N.pickMode) N.pickMode(f.type === 'Foto' ? 'foto' : 'ss'); } catch (e) { /* app lama */ }
+    nativeCall(function (id) { N.pick(id, !!multiple); }).then(function (files) {
+      if (!files || !files.length) return;
+      if (replace) files = files.slice(0, 1);
+      if (kind) {
+        S.queue = S.queue.filter((x) => { if (x.date === date && x.form === f.name && x.sub === sub && x.kind === kind) { try { N.remove(x.file); } catch (e) { /* */ } return false; } return true; });
+        files = files.slice(0, 1);
+      }
+      files.forEach(function (fl) {
+        S.queue.push({ qid: Date.now() + '_' + Math.random().toString(36).slice(2, 7), file: fl.file, thumb: fl.thumb, kb: fl.kb, date: date, form: f.name, sub: sub || '', kind: kind || '', replace: replace || '', status: 'antre' });
+      });
+      persist();
+      toast(files.length + ' ' + unitWord(f).toLowerCase() + ' dikompres (' + files.reduce((a, x) => a + x.kb, 0) + ' KB), lagi dikirim');
+      flush();
+    });
+  }
+  function saveNum(date, form, desa, k, val) {
+    const key = date + '|' + form + '|' + (desa || '');
+    const vals = (S.numEdit[key] || angka(date, form, desa)).slice();
+    vals[k] = val;
+    S.numEdit[key] = vals;
+  }
+  function commitNum(date, form, desa) {
+    const key = date + '|' + form + '|' + (desa || '');
+    const vals = S.numEdit[key];
+    if (!vals) return;
+    delete S.numEdit[key];
+    for (let i = 0; i < vals.length; i++) if (vals[i] == null || String(vals[i]).trim() === '') vals[i] = '0';
+    const bad = vals.find((v) => !/^\d+([.,]\d+)?$/.test(String(v).trim()));
+    if (bad) { toast('Angka "' + bad + '" belum bener, pakai angka aja ya'); return render(); }
+    S.ops = S.ops.filter((o) => !(o.action === 'angka' && o.date === date && o.form === form && (o.desa || '') === (desa || '')));
+    S.ops.push({ action: 'angka', date: date, form: form, desa: desa || '', values: vals });
+    persist(); flush(); render();
+  }
+  function saveProfile() {
+    const P = S.pf;
+    if (!P.nama.trim()) { S.pfErr = 'Nama lengkap ga boleh kosong'; return render(); }
+    if (P.wil.split(',').map((s) => s.trim()).filter(Boolean).length > 30) { S.pfErr = 'Wilayah binaan maksimal 30 desa'; return render(); }
+    S.pfBusy = true; S.pfErr = ''; render();
+    api('updateProfile', { nama: P.nama, wil: P.wil, bpp: P.bpp, wa: P.wa, avatar: P.avatar || '' }).then(function (r) {
+      S.me = r.me; save('me', r.me); S.pfBusy = false; toast('Profil tersimpan'); back();
+    }, function (e) { S.pfBusy = false; S.pfErr = e.net ? 'Nggak ada internet' : e.message; render(); });
+  }
+  function takeShared() {
+    let list = [];
+    try { list = JSON.parse(N.takeShared() || '[]'); } catch (e) { list = []; }
+    if (list.length && S.token) {
+      S.shared = list; S.shSmall = false; S.shForm = null; S.shSub = ''; S.shKind = ''; S.shDay = 0;
+      go('share');
+    }
+  }
+  window.__sharedReady = takeShared;
+  function sendShared() {
+    const f = forms().find((x) => x.name === S.shForm);
+    if (f && f.type !== 'Foto' && !S.shSmall && N.recompress && S.shared && S.shared.length) {
+      // Masuk form screenshot: kecilkan dulu (kiriman Bagikan awalnya disimpan kualitas foto)
+      const list = S.shared;
+      return nativeCall(function (id) { N.recompress(id, JSON.stringify(list.map((x) => x.file))); }, 120000).then(function (r) {
+        (Array.isArray(r) ? r : []).forEach(function (o) { const it = list.find((x) => x.file === o.file); if (it && o.kb > 0) it.kb = o.kb; });
+        S.shSmall = true; sendShared();
+      });
+    }
+    if (!f) return toast('Pilih folder dulu');
+    if ((f.type === 'Subfolder' || f.type === 'LCS') && !S.shSub) return toast('Pilih ' + (f.type === 'LCS' ? 'LCS' : 'sub-folder') + ' dulu');
+    if (f.type === 'Foto' && !S.shSub) return toast('Pilih kunjungan ke berapa dulu');
+    if (f.type === 'PMAAS' && !S.shSub) return toast('Pilih petani ke berapa dulu');
+    if (f.type === 'LCS' && !S.shKind) return toast('Pilih Like, Comment, atau Share');
+    const date = addDays(today(), -S.shDay);
+    let files = S.shared;
+    if (f.type === 'LCS') {
+      S.queue = S.queue.filter((x) => !(x.date === date && x.form === f.name && x.sub === S.shSub && x.kind === S.shKind));
+      files.slice(1).forEach((fl) => { try { N.remove(fl.file); } catch (e) { /* */ } });
+      files = files.slice(0, 1);
+    }
+    files.forEach(function (fl) {
+      S.queue.push({ qid: Date.now() + '_' + Math.random().toString(36).slice(2, 7), file: fl.file, thumb: fl.thumb, kb: fl.kb, date: date, form: f.name, sub: S.shSub || '', kind: S.shKind || '', status: 'antre' });
+    });
+    persist();
+    S.shared = null; S.shSmall = false;
+    S.dayOff = S.shDay; S.evForm = f.name; S.evSub = f.type === 'Biasa' || f.type === 'Foto' || f.type === 'PMAAS' ? null : S.shSub;
+    S.hist = [];
+    S.view = 'eviden';
+    go(f.type === 'LCS' ? 'evlcs' : f.type === 'Subfolder' ? 'evsub' : 'evform');
+    toast(files.length + ' file masuk ke ' + f.name + (S.shSub ? ' / ' + S.shSub : '') + ', lagi dikirim');
+    flush();
+  }
+
+  /* ================= Views ================= */
+  function art(name, cls) {
+    const svg = (ART[name] || '').replace('<svg ', '<svg preserveAspectRatio="' + (cls === 'bgfull' ? 'xMidYMax slice' : 'xMidYMax meet') + '" ');
+    return '<div class="' + cls + '" aria-hidden="true">' + svg + '</div>';
+  }
+  function nav() {
+    const b = (v, label, icn, on) => '<button data-act="tab" data-arg="' + v + '" class="' + (on ? 'on' : '') + '" aria-current="' + (on ? 'page' : 'false') + '">' + ic(icn, 20) + label + '</button>';
+    const v = S.view;
+    const onL = v === 'today' || v === 'history' || v === 'histday';
+    const onE = ['eviden', 'evform', 'evsub', 'evlcs'].indexOf(v) >= 0;
+    const rkBpp = v === 'rekap' && S.rk && S.rk.scope === 'bpp';
+    const onP = ['profile', 'editprof', 'chpass', 'storage', 'zips'].indexOf(v) >= 0 || (v === 'rekap' && !rkBpp);
+    const onT = v === 'pantau' || v === 'pantaudet' || rkBpp;
+    return '<nav class="nav">' + b('today', 'Laporan', 'clip', onL) + b('eviden', 'Eviden', 'img', onE) + (isAdmin() ? b('pantau', 'Pantau', 'team', onT) : '') + b('profile', 'Profil', 'user', onP) + '</nav>';
+  }
+  function backBtn() { return '<button class="back g" data-act="back" aria-label="Kembali">' + ic('back', 20) + '</button>'; }
+
+  function vLanding() {
+    return art('dawn', 'bgfull') + '<div class="screen"><div class="auth" style="justify-content:space-between">'
+      + '<div class="col rise" style="gap:14px;margin-top:40px"><div class="logo' + (window.PPL_LOGO ? ' img"><span class="lgo">' + window.PPL_LOGO + '</span>' : '">' + ic('leaf', 28)) + '</div>'
+      + '<div style="font-size:13px;font-weight:700;letter-spacing:1px;color:var(--a-acc)">PPL <span style="font-weight:600;letter-spacing:0;opacity:.8">· Planga Plongo Laporan</span></div>'
+      + '<div style="font-size:32px;line-height:38px;font-weight:700;color:var(--a-h)">Laporan harian, tanpa ngangong ngangong</div>'
+      + '<div style="font-size:14px;line-height:20px;color:var(--a-sub);max-width:300px">Gage cah pada laporan, angel pisan diature, masih mending ngatur bebek.</div></div>'
+      + '<div class="authcard rise" style="gap:10px;animation-delay:.15s"><button class="pri" style="background:var(--a-btn-bg)" data-act="toLogin">Masuk</button>'
+      + '<div class="t12" style="text-align:center;color:var(--a-sub)">Akun dibuat sama admin</div></div>'
+      + '</div></div>';
+  }
+  function vLogin() {
+    const L = S.login;
+    return art('lilac', 'bgfull') + '<div class="screen"><div class="auth" style="justify-content:flex-end;gap:16px">'
+      + '<div class="col" style="gap:4px"><div style="font-size:28px;line-height:34px;font-weight:700;color:var(--a-h)">Masuk</div><div class="t13" style="color:var(--a-sub)">Pakai username dan password dari admin</div></div>'
+      + '<form class="authcard" data-form="login" autocomplete="on">'
+      + '<label class="lbl" style="color:var(--a-lbl)">Username<input class="ainp" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" data-bind="login.u" value="' + esc(L.u) + '"></label>'
+      + '<label class="lbl" style="color:var(--a-lbl)">Password<span class="pwwrap"><input class="ainp" name="password" type="' + (L.show ? 'text' : 'password') + '" autocomplete="current-password" data-bind="login.p" value="' + esc(L.p) + '"><button type="button" class="eye" data-act="eye" aria-label="' + (L.show ? 'Sembunyikan' : 'Tampilkan') + ' password">' + ic(L.show ? 'eyeoff' : 'eye', 20) + '</button></span></label>'
+      + '<button type="button" role="checkbox" aria-checked="' + L.remember + '" data-act="remember" style="border:0;background:transparent;padding:0;min-height:44px;display:flex;align-items:center;gap:10px;text-align:left"><span class="check ' + (L.remember ? 'on' : '') + '">' + (L.remember ? ic('check', 14) : '') + '</span><span class="col" style="gap:1px"><span class="t13 b" style="color:var(--a-lbl)">Ingat saya</span><span class="t11" style="color:var(--a-ph)">Nggak perlu ngetik ulang, tetap masuk sampai pencet Keluar</span></span></button>'
+      + '<div class="err" role="status">' + esc(L.err) + '</div>'
+      + '<button class="pri" style="background:var(--a-btn-bg)" type="submit" ' + (L.busy ? 'disabled' : '') + '>' + (L.busy ? '<span class="spin"></span>' : 'Masuk') + '</button>'
+      + '<div class="t12" style="text-align:center;color:var(--a-sub)">Lupa password? Hubungi admin.</div>'
+      + '</form></div></div>';
+  }
+  function pwFields(forced) {
+    const P = S.pw;
+    const t = P.show ? 'text' : 'password';
+    return (forced ? '' : '<label class="lbl">Password lama<input class="inp" type="' + t + '" autocomplete="current-password" data-bind="pw.old" value="' + esc(P.old) + '"></label>')
+      + '<label class="lbl">Password baru<input class="inp" type="' + t + '" autocomplete="new-password" data-bind="pw.n1" value="' + esc(P.n1) + '"><span class="hint">Minimal 6 karakter</span></label>'
+      + '<label class="lbl">Ulangi password baru<input class="inp" type="' + t + '" autocomplete="new-password" data-bind="pw.n2" value="' + esc(P.n2) + '"></label>'
+      + '<button type="button" class="link t13" style="align-self:flex-start" data-act="pwShow">' + (P.show ? 'Sembunyikan password' : 'Tampilkan password') + '</button>'
+      + '<div class="err" role="status">' + esc(P.err) + '</div>'
+      + '<button class="pri" data-act="' + (forced ? 'pwForced' : 'pwSave') + '" ' + (P.busy ? 'disabled' : '') + '>' + (P.busy ? '<span class="spin"></span>' : 'Simpan password') + '</button>';
+  }
+  function vMustChange() {
+    return art('lilac', 'bgfull') + '<div class="screen"><div class="auth" style="justify-content:flex-end;gap:16px">'
+      + '<div class="col" style="gap:4px"><div style="font-size:26px;line-height:32px;font-weight:700;color:var(--a-h)">Bikin password baru</div><div class="t13" style="color:var(--a-sub)">Password dari admin cuma sementara. Ganti dulu ya, biar cuma kamu yang tahu.</div></div>'
+      + '<div class="authcard">' + pwFields(true) + '</div></div></div>';
+  }
+
+  function vToday() {
+    const t = today();
+    const fs = formsUrut();
+    const done = fs.filter((f) => isDone(t, f.name)).length;
+    const sub = done === 0 ? 'Yuk mulai satu-satu' : done === fs.length ? 'Mantap, beres semua!' : done >= fs.length - 1 ? 'Dikit lagi beres' : 'Awal yang bagus';
+    let h = '<div class="col" style="gap:2px"><div class="sub">' + esc(longDate(t)) + '</div><h1>Laporan hari ini</h1></div>';
+    h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('trophy', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + done + '/' + fs.length + ' beres</div><div class="t12 muted">' + sub + '</div><div class="prog">' + fs.map((f, i) => '<span class="' + (i < done ? 'on' : '') + '"></span>').join('') + '</div></div></div>';
+    if (!fs.length) h += '<div class="msg">Daftar form belum kebaca. Tarik internet dulu ya.</div>';
+    if (S.reorder) h += '<div class="g card row" style="padding:10px 12px"><span style="color:var(--accent);display:flex">' + ic('grip', 20) + '</span><div class="grow t13 sb">Atur urutan form pakai panah. Cuma berlaku di HP ini.</div><button class="btnBuka" data-act="ordDone">Selesai</button></div>';
+    fs.forEach(function (f, i) {
+      const d = isDone(t, f.name);
+      const st = deadlineState(f, d);
+      const oi = formIdx(f.name);
+      h += '<div class="g fcard ' + (d ? 'done' : '') + (S.reorder ? ' drag' : '') + '" data-hold="1"><div class="icbox" style="background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic(fIcon(f, oi), 22) + '</div>'
+        + '<div class="grow col" style="gap:2px"><div class="t15 b ell">' + esc(f.name) + '</div><div class="t12 sb" style="color:' + st.color + '">' + esc(st.text) + '</div></div>'
+        + (S.reorder
+          ? '<div class="ord"><button data-act="ordUp" data-arg="' + esc(f.name) + '" aria-label="Naikkan ' + esc(f.name) + '" ' + (i === 0 ? 'disabled' : '') + '>' + ic('up', 18) + '</button><button data-act="ordDown" data-arg="' + esc(f.name) + '" aria-label="Turunkan ' + esc(f.name) + '" ' + (i === fs.length - 1 ? 'disabled' : '') + '>' + ic('down', 18) + '</button></div>'
+          : (f.link ? '<button class="btnBuka" data-act="open" data-arg="' + esc(f.link) + '">Buka</button>' : '')
+            + '<button class="box ' + (d ? 'on' : '') + '" role="checkbox" aria-checked="' + d + '" aria-label="Tandai ' + esc(f.name) + ' selesai" data-act="check" data-arg="' + esc(f.name) + '"><span>' + (d ? ic('check', 18) : '') + '</span></button>')
+        + '</div>';
+    });
+    if (!S.reorder && fs.length > 1) h += '<div class="t11 muted" style="text-align:center;margin-top:-6px">Tahan kartu form buat atur urutan</div>';
+    h += '<button class="g" data-act="history" style="align-self:center;border-radius:16px;min-height:48px;padding:0 18px;display:flex;align-items:center;gap:8px;color:var(--text);font-weight:700">' + ic('folder', 20) + 'Riwayat' + ic('chev', 16) + '</button>';
+    return art('farm', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  /* ---------- Riwayat: dari tanggal 1 bulan berjalan sampai hari ini (cuma dilihat) ---------- */
+  const awalBulan = () => today().slice(0, 8) + '01';
+  const batasLokal = () => addDays(today(), -7);
+  function hLama(date) { return date < batasLokal(); }
+  function hData() { return (S.hm && S.hm.data) || null; }
+  function muatRiwayat(paksa) {
+    const from = awalBulan(), to = addDays(batasLokal(), -1);
+    if (from > to) return;
+    if (!paksa && S.hm && S.hm.from === from && S.hm.to === to && (S.hm.data || S.hm.busy)) return;
+    S.hm = { from: from, to: to, data: S.hm && S.hm.from === from && S.hm.to === to ? S.hm.data : null, busy: true, err: '' };
+    render();
+    api('myData', { from: from, to: to }).then(function (r) {
+      if (!S.hm || S.hm.from !== from) return;
+      S.hm.data = { checks: r.checks || [], eviden: r.eviden || [], angka: r.angka || [], kunjungan: r.kunjungan || [], pmaas: r.pmaas || [] };
+      S.hm.busy = false; render();
+    }, function (e) {
+      if (!S.hm) return;
+      S.hm.busy = false; S.hm.err = e.net ? 'Lagi offline, tanggal yang lebih lama belum bisa dimuat' : (e.message || 'Gagal memuat riwayat');
+      render();
+    });
+  }
+  function hDone(date, form) {
+    if (!hLama(date)) return isDone(date, form);
+    const D = hData();
+    const c = D && D.checks.find((x) => x.date === date && x.form === form);
+    return !!(c && c.done);
+  }
+  function hItems(date, form, sub, kind) {
+    if (!hLama(date)) return items(date, form, sub, kind);
+    const D = hData();
+    if (!D) return [];
+    return D.eviden.filter((e) => e.date === date && e.form === form && (sub == null || String(e.sub || '') === sub) && (kind == null || e.kind === kind))
+      .map((e) => ({ name: e.name, kb: e.kb, id: e.id, status: 'ok', thumb: S.hthumbs[e.id] || thumbFor(e.name), sub: e.sub || '', kind: e.kind || '' }))
+      .sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+  }
+  function hUnits(date, f) {
+    if (f.type === 'Subfolder') return { n: f.subs.filter((s) => hItems(date, f.name, s).length).length, max: f.subs.length };
+    if (f.type === 'LCS') { let n = 0; f.subs.forEach((s) => LCS_KIND.forEach((k) => { if (hItems(date, f.name, s, k).length) n++; })); return { n: n, max: f.subs.length * 3 }; }
+    return { n: hItems(date, f.name).length ? 1 : 0, max: 1 };
+  }
+  function hStats(date) {
+    const fs = forms();
+    let un = 0, mx = 0;
+    fs.forEach((f) => { const u = hUnits(date, f); un += u.n; mx += u.max; });
+    return { done: fs.filter((f) => hDone(date, f.name)).length, total: fs.length, un: un, mx: mx };
+  }
+  // Gambar kecil riwayat diambil dari Drive 12-12
+  let hThumbJalan = false;
+  function ambilHThumbs(ids) {
+    const perlu = ids.filter((id) => id && !S.hthumbs[id] && !sudahMinta['h' + id]);
+    if (!perlu.length || hThumbJalan || !S.online) return;
+    const batch = perlu.slice(0, 12);
+    batch.forEach((id) => { sudahMinta['h' + id] = true; });
+    hThumbJalan = true;
+    api('thumbs', { ids: batch }).then(function (r) {
+      Object.keys(r.thumbs || {}).forEach((id) => { S.hthumbs[id] = r.thumbs[id]; });
+      hThumbJalan = false; render();
+      if (perlu.length > 12) ambilHThumbs(perlu.slice(12));
+    }, function () { hThumbJalan = false; batch.forEach((id) => { delete sudahMinta['h' + id]; }); });
+  }
+  function hTiles(list) {
+    const kurang = list.filter((x) => x.id && !x.thumb).map((x) => x.id);
+    if (kurang.length) setTimeout(function () { ambilHThumbs(kurang); }, 0);
+    return '<div class="grid">' + list.map(function (x, k) {
+      const img = x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '<div class="ph"><i></i><i></i><i class="blk"></i><i></i><i style="width:60%"></i></div>';
+      const lbl = (x.sub ? x.sub + (x.kind ? ' · ' + x.kind : '') : '') || (x.name.match(/_(\d+)\.jpg$/) ? '_' + x.name.match(/_(\d+)\.jpg$/)[1] : '#' + (k + 1));
+      return '<div><button class="tile tbtn" data-act="pv" data-arg="' + esc(x.id ? 'h:' + x.id : pvKey(x)) + '" aria-label="Lihat ' + esc(x.name || 'gambar') + '">' + img + (x.status !== 'ok' ? '<span class="bd pend">Antre</span>' : '') + '</button><div class="cap ell">' + esc(lbl) + '</div></div>';
+    }).join('') + '</div>';
+  }
+  function vHistory() {
+    const from = awalBulan();
+    let h = '<div class="row">' + backBtn() + '<h1>Riwayat</h1></div><div class="sub">Dari tanggal 1 bulan ini. Cuma buat dilihat, upload tetap lewat menu Eviden (maks. 7 hari ke belakang).</div>';
+    if (S.hm && S.hm.err) h += '<div class="g card row" style="gap:8px"><span class="grow t12" style="color:var(--pink)">' + esc(S.hm.err) + '</span><button class="link t12" data-act="hmRetry">Coba lagi</button></div>';
+    for (let d = today(); d >= from; d = addDays(d, -1)) {
+      const lama = hLama(d), siap = !lama || hData();
+      const s = siap ? hStats(d) : null;
+      const info = s ? 'Laporan ' + s.done + '/' + s.total + ' · Eviden ' + s.un + '/' + s.mx : (S.hm && S.hm.busy ? 'Lagi dimuat…' : 'Belum dimuat');
+      h += '<button class="folder g" data-act="histday" data-arg="' + d + '"' + (siap ? '' : ' disabled') + '><div class="icbox" style="background:var(--tint);color:var(--accent)">' + (S.hm && S.hm.busy && !siap ? '<span class="spin" style="border-color:var(--accent);border-right-color:transparent"></span>' : ic('folder', 22)) + '</div><div class="grow col" style="gap:2px"><div class="t15 b">' + esc(dayLabel(d)) + '</div><div class="t12 muted">' + info + '</div></div>' + ic('chev', 18) + '</button>';
+    }
+    h += '<div class="t11 muted" style="text-align:center">Eviden bulan lalu ada di Profil › Eviden bulanan (ZIP).</div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function vHistDay() {
+    const d = S.histDate;
+    const D = hLama(d) ? hData() || {} : S.data;
+    let h = '<div class="row">' + backBtn() + '<div class="col" style="gap:0"><h1>' + esc(dayLabel(d)) + '</h1><div class="sub">' + esc(longDate(d)) + '</div></div></div>';
+    forms().forEach(function (f, i) {
+      const dn = hDone(d, f.name);
+      const list = hItems(d, f.name);
+      h += '<div class="g card col" style="gap:10px;border-radius:20px"><div class="row" style="gap:10px"><div class="icbox" style="width:36px;height:36px;border-radius:12px;background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic(fIcon(f, i), 18) + '</div><div class="grow col" style="gap:0"><div class="t14 b ell">' + esc(f.name) + '</div><div class="t12 sb" style="color:' + (dn ? 'var(--accent)' : 'var(--pink)') + '">' + (dn ? 'Sudah dicentang' : 'Belum dicentang') + ' · <span class="muted" style="font-weight:500">' + list.length + ' ' + unitWord(f).toLowerCase() + '</span></div></div></div>';
+      const ang = (D.angka || []).filter((a) => a.date === d && a.form === f.name);
+      ang.forEach(function (a) {
+        const nm = a.desa && !f.numsPerDesa ? (f.numsDesa || []) : f.nums;
+        const isi = nm.map((n, k) => n + (a.desa && !f.numsPerDesa ? ' ' + a.desa : '') + ': ' + (a.values[k] || 0)).join(' · ');
+        if (isi) h += '<div class="t12 muted">' + esc((a.desa && f.numsPerDesa ? a.desa + ' — ' : '') + isi) + '</div>';
+      });
+      if (f.type === 'Foto') (D.kunjungan || []).filter((k) => k.date === d).forEach((k) => { h += '<div class="t12 muted">' + k.no + '. ' + esc(k.judul || '(tanpa judul)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + ' · ' + (k.peserta || 0) + ' peserta</div>'; });
+      if (f.type === 'PMAAS') (D.pmaas || []).filter((k) => k.date === d).forEach((k) => { h += '<div class="t12 muted">' + k.no + '. ' + esc(k.petani || '(tanpa nama)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + '</div>'; });
+      if (list.length) h += hTiles(list);
+      h += '</div>';
+    });
+    h += '<div class="t11 muted" style="text-align:center">Ketuk gambar buat lihat besar & unduh</div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  function dayStrip() {
+    let h = '<div class="days g">';
+    for (let i = 6; i >= 0; i--) {
+      const d = addDays(today(), -i), dd = parseD(d), on = S.dayOff === i;
+      h += '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + esc(longDate(d)) + '" data-act="day" data-arg="' + i + '"><small>' + HR[dd.getDay()] + '</small><b>' + dd.getDate() + '</b></button>';
+    }
+    return h + '</div>';
+  }
+  function vEviden() {
+    const date = addDays(today(), -S.dayOff);
+    let h = '<div class="col" style="gap:2px"><h1>Eviden</h1><div class="sub">Upload bisa sampai 7 hari ke belakang</div></div>' + dayStrip();
+    formsUrut().forEach(function (f) {
+      const u = units(date, f);
+      const n = items(date, f.name).length;
+      const prog = f.type === 'Subfolder' || f.type === 'LCS' ? u.n + '/' + u.max : (n ? n + ' ' + unitWord(f) : 'Belum ada');
+      h += '<button class="folder g" data-act="evOpen" data-arg="' + esc(f.name) + '"><div class="icbox" style="background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic('folder', 22) + '</div><div class="grow col" style="gap:2px"><div class="t15 b ell">' + esc(f.name) + '</div><div class="t12 sb" style="color:' + (u.n >= u.max ? 'var(--accent)' : 'var(--muted)') + '">' + prog + '</div></div>' + ic('chev', 18) + '</button>';
+    });
+    const pend = S.queue.filter((x) => x.status !== 'ok').length;
+    if (pend) h += '<button class="link t13" data-act="storage" style="align-self:center">' + pend + ' file masih antre/gagal · lihat</button>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  // Gambar kecil yang belum ada di HP ini (misal abis ganti HP) diambil dari Drive
+  const perluThumb = {};
+  const sudahMinta = {};
+  let thumbT = null;
+  function antreThumb(id) { if (id && !sudahMinta[id]) perluThumb[id] = true; }
+  function ambilThumbs() {
+    const ids = Object.keys(perluThumb).slice(0, 12);
+    if (!ids.length || !S.token || !S.online) return;
+    ids.forEach((id) => { delete perluThumb[id]; sudahMinta[id] = true; });
+    api('thumbs', { ids: ids }).then(function (r) {
+      const th = load('thumbs', {});
+      const nama = Object.keys(th);
+      if (nama.length > 300) nama.slice(0, nama.length - 250).forEach((k) => delete th[k]);
+      Object.keys(r.thumbs || {}).forEach(function (id) { const e = S.data.eviden.find((x) => x.id === id); if (e) th[e.name] = r.thumbs[id]; });
+      save('thumbs', th);
+      render();
+    }, function () { /* coba lagi lain kali */ ids.forEach((id) => { delete sudahMinta[id]; }); });
+  }
+  function tiles(list, f) {
+    list.forEach((x) => { if (x.id && !x.thumb) antreThumb(x.id); });
+    if (!list.length) return '<div class="msg" style="padding:16px 0">Belum ada ' + unitWord(f).toLowerCase() + ' di folder ini</div>';
+    return '<div class="grid">' + list.map(function (x, k) {
+      const bd = x.status === 'ok' ? '<span class="bd">Terupload</span>' : x.status === 'gagal' ? '<span class="bd err">Gagal</span>' : '<span class="bd pend">' + (x.status === 'kirim' ? 'Mengirim…' : 'Antre') + '</span>';
+      const img = x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '<div class="ph"><i></i><i></i><i class="blk"></i><i></i><i style="width:60%"></i></div>';
+      const cap = x.name ? (x.name.match(/_(\d+)\.jpg$/) ? '_' + x.name.match(/_(\d+)\.jpg$/)[1] : '') + (x.kb ? ' · ' + x.kb + ' KB' : '') : (x.kb ? x.kb + ' KB' : '');
+      return '<div><button class="tile tbtn" data-act="pv" data-arg="' + esc(pvKey(x)) + '" aria-label="Lihat screenshot ' + (k + 1) + '">' + img + bd + '</button><div class="cap">' + esc(cap || '#' + (k + 1)) + '</div></div>';
+    }).join('') + '</div>';
+  }
+  /** Kolom angka yang diisi per desa binaan, mis. Jumlah Anggota WAG [nama desa]. */
+  function numDesaCard(f, date) {
+    const nd = f.numsDesa || [];
+    if (!nd.length) return '';
+    const wil = (S.me && S.me.wil) || [];
+    let rows = '';
+    if (!wil.length) rows = '<div class="t12 muted">Isi wilayah binaan dulu di Profil > Edit profil, nanti kolomnya muncul per desa.</div>';
+    wil.forEach(function (w) {
+      const vals = angka(date, f.name, w);
+      nd.slice(0, 4).forEach(function (n, k) {
+        rows += '<label class="numrow"><span>' + esc(n + ' ' + w) + '</span><input class="inp" inputmode="numeric" placeholder="0" data-num="' + esc(date + '|' + f.name + '|' + w + '|' + k) + '" value="' + esc(vals[k] == null || vals[k] === '' ? '0' : vals[k]) + '" aria-label="' + esc(n + ' ' + w) + '"></label>';
+      });
+    });
+    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('team', 18) + '</span><span class="grow t14 b">' + esc(nd.length === 1 ? nd[0] : 'Angka per desa') + '</span><span class="t11 muted">Per desa binaan · tersimpan otomatis</span></div><div class="col" style="gap:4px">' + rows + '</div></div>';
+  }
+  function numCard(f, date, perDesa) {
+    if (!f.nums || !f.nums.length) return '';
+    const wil = (S.me && S.me.wil) || [];
+    let desa = '';
+    let tabs = '';
+    if (perDesa && wil.length) {
+      S.ltW = Math.min(S.ltW, wil.length - 1);
+      desa = wil[S.ltW];
+      if (wil.length > 1) tabs = '<div class="tabs" style="flex-wrap:wrap" role="group" aria-label="Pilih desa binaan">' + wil.map((w, i) => { const filled = angka(date, f.name, w).some((v) => String(v).trim() !== ''); return '<button data-act="ltw" data-arg="' + i + '" class="' + (i === S.ltW ? 'on' : '') + '" aria-pressed="' + (i === S.ltW) + '">' + esc(w) + (filled ? ' •' : '') + '</button>'; }).join('') + '</div>';
+    }
+    const vals = angka(date, f.name, desa);
+    const ro = false;
+    const four = f.nums.length > 2 && perDesa;
+    const fields = f.nums.slice(0, 4).map(function (n, k) {
+      const attrs = 'class="inp" inputmode="' + (f.unit ? 'decimal' : 'numeric') + '" placeholder="0" data-num="' + esc(date + '|' + f.name + '|' + desa + '|' + k) + '" value="' + esc(vals[k] == null || vals[k] === '' ? '0' : vals[k]) + '" aria-label="' + esc(n + (f.unit ? ' dalam ' + f.unit : '')) + '"' + (ro ? ' readonly' : '');
+      return four ? '<label class="lbl">' + esc(n) + '<input ' + attrs + ' style="height:40px;font-weight:700;font-size:15px"></label>' : '<label class="numrow"><span>' + esc(n) + '</span><input ' + attrs + '></label>';
+    }).join('');
+    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">Angka ' + esc(f.numsSub || f.name) + '</span><span class="t11 muted">' + (f.unit ? esc(f.unit === 'ha' ? 'Hektar' : f.unit) + ' · ' : 'Angka bulat · ') + 'tersimpan otomatis</span></div>' + tabs
+      + '<div class="' + (four ? 'numgrid' : 'col') + '" style="' + (four ? '' : 'gap:4px') + '">' + fields + '</div></div>';
+  }
+  function folderHead(title, sub, color, tint) {
+    return '<div>' + backBtn() + '</div><div class="row"><div class="icbox" style="width:52px;height:52px;border-radius:16px;background:' + tint + ';color:' + color + '">' + ic('folder', 26) + '</div><div class="grow col" style="gap:0"><h1 class="ell">' + esc(title) + '</h1><div class="sub">' + esc(sub) + '</div></div></div>';
+  }
+  function vEvForm() {
+    const f = forms().find((x) => x.name === S.evForm);
+    if (!f) return vEviden();
+    const date = addDays(today(), -S.dayOff);
+    if (f.type === 'Subfolder' || f.type === 'LCS') {
+      let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
+      h += '<div class="sub">' + (f.type === 'LCS' ? 'Tiap folder isinya 3 screenshot: Like, Comment, Share' : 'Tiap folder isinya screenshot' + (f.numsSub ? '. ' + esc(f.numsSub) + ' juga ada kolom angka' : '')) + '</div>';
+      f.subs.forEach(function (s) {
+        let prog;
+        if (f.type === 'LCS') { const n = LCS_KIND.filter((k) => items(date, f.name, s, k).length).length; prog = n + '/3 Screenshot'; }
+        else { const n = items(date, f.name, s).length; prog = n ? n + ' Screenshot' : 'Belum ada'; }
+        h += '<button class="folder g" data-act="evSub" data-arg="' + esc(s) + '"><div class="icbox" style="background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic('folder', 22) + '</div><div class="grow col" style="gap:2px"><div class="t15 b">' + esc(s) + '</div><div class="t12 muted">' + prog + '</div></div>' + ic('chev', 18) + '</button>';
+      });
+      return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+    }
+    return vFlat(f, null, date);
+  }
+  function vKunjungan(f, date) {
+    const isi = kunjunganTgl(date);
+    const nos = kunNos(date, f);
+    const wil = (S.me && S.me.wil) || [];
+    const total = items(date, f.name);
+    let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
+    h += '<div class="sub">Isi tiap kunjungan, terus upload fotonya di kunjungan itu. Tersimpan otomatis.</div>';
+    h += '<datalist id="poktanList">' + daftarPoktan().map((p) => '<option value="' + esc(p) + '">').join('') + '</datalist>';
+    nos.forEach(function (n) {
+      const k = isi[n] || {};
+      const key = date + '|' + n + '|';
+      const sub = 'Kunjungan ' + n;
+      const fotos = items(date, f.name).filter((x) => (x.sub || 'Kunjungan 1') === sub);
+      h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('team', 18) + '</span><span class="grow t14 b">Kunjungan ' + n + '</span>'
+        + (nos.length > 1 && !fotos.length ? '<button class="link t12" style="color:var(--pink)" data-act="kunHapus" data-arg="' + n + '">Hapus</button>' : '') + '</div>'
+        + '<label class="lbl">Judul kunjungan<input class="inp" data-kun="' + key + 'judul" value="' + esc(k.judul || '') + '" placeholder="mis. Sosialisasi PM AAS" maxlength="150"></label>'
+        + '<label class="lbl">Poktan<input class="inp" list="poktanList" data-kun="' + key + 'poktan" value="' + esc(k.poktan || '') + '" placeholder="Nama kelompok tani" maxlength="100" autocapitalize="words"></label>'
+        + '<div class="dates"><label class="lbl">Desa<select class="inp" data-kun="' + key + 'desa"><option value="">Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
+        + '<label class="lbl">Jumlah peserta<input class="inp" inputmode="numeric" data-kun="' + key + 'peserta" value="' + esc(k.peserta != null && k.peserta !== '' ? k.peserta : '0') + '" maxlength="6"></label></div>'
+        + '<button class="up" style="min-height:64px" data-act="pickKun" data-arg="' + n + '">' + ic('addimg', 22) + '<span class="t13 b">Upload foto kunjungan ' + n + '</span></button>'
+        + (fotos.length ? tiles(fotos, f) : '') + '</div>';
+    });
+    h += '<button class="sec" data-act="kunTambah" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('plus', 18) + 'Tambah kunjungan</button>';
+    h += '<div class="t11 muted">Total ' + total.length + ' foto · nama file: ' + esc(dmy(date) + '_' + code(f.name) + '_Kunjungan1_' + code((S.me && (S.me.nip || S.me.username)) || 'NIP')) + '_01.jpg</div>';
+    if (!wil.length) h += '<div class="t11 muted">Pilihan desa muncul kalau wilayah binaan udah diisi di Edit profil.</div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function daftarPoktan() {
+    const set = {};
+    load('poktan', []).concat((S.data.kunjungan || []).concat(S.data.pmaas || []).map((k) => k.poktan)).forEach((p) => { p = String(p || '').trim(); if (p) set[p.toLowerCase()] = p; });
+    return Object.keys(set).sort().map((k) => set[k]).slice(0, 200);
+  }
+  function editKun(date, no, field, val) {
+    const key = date + '|' + no;
+    const cur = kunjunganTgl(date)[no] || {};
+    S.kunEdit[key] = Object.assign({ judul: cur.judul || '', poktan: cur.poktan || '', desa: cur.desa || '', peserta: cur.peserta != null ? cur.peserta : 0 }, S.kunEdit[key] || {});
+    S.kunEdit[key][field] = val;
+  }
+  function commitKun(date, no) {
+    const key = date + '|' + no;
+    const v = S.kunEdit[key];
+    if (!v) return;
+    delete S.kunEdit[key];
+    const pes = String(v.peserta == null ? '' : v.peserta).trim();
+    if (pes !== '' && !/^\d+$/.test(pes)) { toast('Jumlah peserta pakai angka bulat aja ya'); return render(); }
+    if (v.poktan && v.poktan.trim()) { const L = load('poktan', []); if (L.indexOf(v.poktan.trim()) < 0) { L.push(v.poktan.trim()); save('poktan', L.slice(-200)); } }
+    S.ops = S.ops.filter((o) => !(o.action === 'kunjungan' && o.date === date && Number(o.no) === Number(no)));
+    S.ops.push({ action: 'kunjungan', date: date, no: Number(no), judul: v.judul || '', poktan: (v.poktan || '').trim(), desa: v.desa || '', peserta: pes === '' ? 0 : Number(pes) });
+    if (S.kunTambah[date]) S.kunTambah[date] = Math.max(0, S.kunTambah[date] - 1);
+    persist(); flush(); render();
+  }
+  /* ---------- G-form PMAAS: nama petani, poktan, desa tiap entri ---------- */
+  function pmaasTgl(date) {
+    const map = {};
+    (S.data.pmaas || []).filter((k) => k.date === date).forEach((k) => { map[k.no] = Object.assign({}, k); });
+    S.ops.forEach(function (o) {
+      if (o.date !== date) return;
+      if (o.action === 'pmaas') map[o.no] = { date: date, no: o.no, petani: o.petani, poktan: o.poktan, desa: o.desa };
+      if (o.action === 'hapusPmaas') delete map[o.no];
+    });
+    Object.keys(S.pmEdit).forEach(function (key) { const p = key.split('|'); if (p[0] === date) map[p[1]] = Object.assign({ date: date, no: Number(p[1]) }, map[p[1]] || {}, S.pmEdit[key]); });
+    return map;
+  }
+  function pmNos(date, f) {
+    const set = {};
+    Object.keys(pmaasTgl(date)).forEach((n) => { set[n] = true; });
+    if (f) items(date, f.name).forEach(function (x) { const m = String(x.sub || '').match(/^PMAAS (\d+)$/); set[m ? m[1] : 1] = true; });
+    const tambah = S.pmTambah[date] || 0;
+    let nos = Object.keys(set).map(Number);
+    let max = nos.length ? Math.max.apply(null, nos) : 0;
+    for (let i = 0; i < tambah; i++) nos.push(++max);
+    if (!nos.length) nos = [1];
+    return nos.sort((a, b) => a - b);
+  }
+  function vPmaas(f, date) {
+    const isi = pmaasTgl(date);
+    const nos = pmNos(date, f);
+    const wil = (S.me && S.me.wil) || [];
+    const total = items(date, f.name);
+    let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
+    if (f.link) h += '<button class="sec" data-act="open" data-arg="' + esc(f.link) + '" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('link', 18) + 'Buka G-form</button>';
+    h += '<div class="sub">Tiap petani satu entri: isi namanya, terus upload screenshot G-form-nya di entri itu. Tersimpan otomatis.</div>';
+    h += '<datalist id="poktanList">' + daftarPoktan().map((p) => '<option value="' + esc(p) + '">').join('') + '</datalist>';
+    nos.forEach(function (n) {
+      const k = isi[n] || {};
+      const key = date + '|' + n + '|';
+      const sub = 'PMAAS ' + n;
+      const ss = items(date, f.name).filter((x) => (x.sub || 'PMAAS 1') === sub);
+      h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('user', 18) + '</span><span class="grow t14 b">Petani ' + n + '</span>'
+        + (nos.length > 1 && !ss.length ? '<button class="link t12" style="color:var(--pink)" data-act="pmHapus" data-arg="' + n + '">Hapus</button>' : '') + '</div>'
+        + '<label class="lbl">Nama petani<input class="inp" data-pm="' + key + 'petani" value="' + esc(k.petani || '') + '" placeholder="mis. Pak Darmin" maxlength="100" autocapitalize="words"></label>'
+        + '<label class="lbl">Nama poktan<input class="inp" list="poktanList" data-pm="' + key + 'poktan" value="' + esc(k.poktan || '') + '" placeholder="Nama kelompok tani" maxlength="100" autocapitalize="words"></label>'
+        + '<label class="lbl">Desa<select class="inp" data-pm="' + key + 'desa"><option value="">Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
+        + '<button class="up" style="min-height:64px" data-act="pickPm" data-arg="' + n + '">' + ic('addimg', 22) + '<span class="t13 b">Upload screenshot petani ' + n + '</span></button>'
+        + (ss.length ? tiles(ss, f) : '') + '</div>';
+    });
+    h += '<button class="sec" data-act="pmTambah" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('plus', 18) + 'Tambah petani</button>';
+    h += '<div class="t11 muted">Total ' + total.length + ' screenshot · nama file: ' + esc(dmy(date) + '_' + code(f.name) + '_PMAAS1_' + code((S.me && (S.me.nip || S.me.username)) || 'NIP')) + '_01.jpg</div>';
+    if (!wil.length) h += '<div class="t11 muted">Pilihan desa muncul kalau wilayah binaan udah diisi di Edit profil.</div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function editPm(date, no, field, val) {
+    const key = date + '|' + no;
+    const cur = pmaasTgl(date)[no] || {};
+    S.pmEdit[key] = Object.assign({ petani: cur.petani || '', poktan: cur.poktan || '', desa: cur.desa || '' }, S.pmEdit[key] || {});
+    S.pmEdit[key][field] = val;
+  }
+  function commitPm(date, no) {
+    const key = date + '|' + no;
+    const v = S.pmEdit[key];
+    if (!v) return;
+    delete S.pmEdit[key];
+    if (v.poktan && v.poktan.trim()) { const L = load('poktan', []); if (L.indexOf(v.poktan.trim()) < 0) { L.push(v.poktan.trim()); save('poktan', L.slice(-200)); } }
+    S.ops = S.ops.filter((o) => !(o.action === 'pmaas' && o.date === date && Number(o.no) === Number(no)));
+    S.ops.push({ action: 'pmaas', date: date, no: Number(no), petani: (v.petani || '').trim(), poktan: (v.poktan || '').trim(), desa: v.desa || '' });
+    if (S.pmTambah[date]) S.pmTambah[date] = Math.max(0, S.pmTambah[date] - 1);
+    persist(); flush(); render();
+  }
+  function vFlat(f, sub, date) {
+    if (f.type === 'Foto') return vKunjungan(f, date);
+    if (f.type === 'PMAAS') return vPmaas(f, date);
+    const list = items(date, f.name, sub == null ? null : sub);
+    const kb = list.reduce((a, x) => a + (x.kb || 0), 0);
+    const who = (S.me && (S.me.nip || S.me.username)) || 'NIP';
+    const nm = dmy(date) + '_' + code(f.name) + (sub ? '_' + code(sub) : '') + '_' + code(who);
+    let h = folderHead(sub || f.name, dayLabel(date) + ' · Drive: ' + f.name + (sub ? ' / ' + sub : ''), fColor(f.name), fTint(f.name));
+    h += '<button class="up" data-act="pick" data-arg="multi">' + ic('addimg', 26) + '<span class="t14 b">Upload ' + unitWord(f).toLowerCase() + '</span><span class="t12 muted">Bisa lebih dari 1, otomatis dikompres ke JPG</span></button>';
+    const showNums = ((f.nums && f.nums.length) || (f.numsDesa && f.numsDesa.length)) && (f.type === 'Subfolder' ? sub === f.numsSub : true);
+    if (showNums) h += numCard(f, date, f.numsPerDesa) + numDesaCard(f, date);
+    h += '<div class="row t12 sb muted" style="justify-content:space-between"><span>' + unitWord(f) + '</span><span>' + list.length + ' ' + unitWord(f) + ' · ' + kb + ' KB</span></div><div class="t11 muted">Nama file: ' + esc(nm) + '_01.jpg, _02, dst</div>' + tiles(list, f);
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function vEvSub() {
+    const f = forms().find((x) => x.name === S.evForm);
+    if (!f) return vEviden();
+    return vFlat(f, S.evSub, addDays(today(), -S.dayOff));
+  }
+  function vEvLcs() {
+    const f = forms().find((x) => x.name === S.evForm);
+    if (!f) return vEviden();
+    const date = addDays(today(), -S.dayOff);
+    let h = folderHead(S.evSub, dayLabel(date) + ' · Drive: ' + f.name + ' / ' + dmy(date), fColor(f.name), fTint(f.name));
+    h += '<div class="sub">Tap kotak kosong buat pilih screenshot. Tap gambar buat lihat atau ganti.</div><div class="slots">';
+    LCS_KIND.forEach(function (k) {
+      const it = items(date, f.name, S.evSub, k).slice(-1)[0];
+      if (it) {
+        const bd = it.status === 'ok' ? '<span class="bd" style="position:absolute;left:6px;right:6px;bottom:6px">Terupload</span>' : '<span class="bd ' + (it.status === 'gagal' ? 'err' : 'pend') + '" style="position:absolute;left:6px;right:6px;bottom:6px">' + (it.status === 'gagal' ? 'Gagal' : it.status === 'kirim' ? 'Mengirim…' : 'Antre') + '</span>';
+        if (it.id && !it.thumb) antreThumb(it.id);
+        h += '<div class="col" style="gap:4px"><button class="slot filled tile" style="aspect-ratio:auto;min-height:150px" data-act="pv" data-arg="' + esc(pvKey(it) + '|' + k) + '" aria-label="Lihat screenshot ' + k + '">' + (it.thumb ? '<img src="' + esc(it.thumb) + '" alt="">' : '<div class="ph" style="width:100%"><i></i><i></i><i class="blk"></i><i></i></div>') + bd + '</button><div class="cap b" style="color:var(--text)">' + k + '</div></div>';
+      } else {
+        h += '<div class="col" style="gap:4px"><button class="slot" style="min-height:150px" data-act="pickKind" data-arg="' + k + '"><span style="color:' + fColor(f.name) + '">' + ic(KIND_IC[k], 24) + '</span><span class="t12 b">' + k + '</span><span class="t11 muted">Tap buat pilih</span></button><div class="cap">' + k + '</div></div>';
+      }
+    });
+    h += '</div><div class="t11 muted">Nama file: ' + esc(dmy(date) + '_' + code(S.evSub) + '_Like_' + code((S.me && (S.me.nip || S.me.username)) || 'NIP')) + '.jpg, _Comment_, _Share_</div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  function initials(n) { const w = String(n || '?').trim().split(/\s+/); return (w.length > 1 ? w[0][0] + w[1][0] : String(n || '?').slice(0, 2)).toUpperCase(); }
+  function nipFmt(n) { n = String(n || ''); return n.length === 18 ? n.slice(0, 8) + ' ' + n.slice(8, 14) + ' ' + n.slice(14, 15) + ' ' + n.slice(15) : n; }
+  function vProfile() {
+    const m = S.me || {};
+    const pend = S.queue.length;
+    const ver = appVer();
+    const v = S.cfg && S.cfg.version;
+    const adaBaru = !WEB && v && v.latest && ver && cmpVer(v.latest, ver) > 0;
+    let h = '<div class="row" style="justify-content:space-between"><h1>Profil</h1><button class="link t12" data-act="cekUpdate" style="display:flex;align-items:center;gap:4px;color:' + (adaBaru ? 'var(--warn)' : 'var(--muted)') + '">Versi ' + esc(ver || '1.0') + ' · ' + (WEB ? 'web' : adaBaru ? 'Ada update' : 'Cek update') + '</button></div>';
+    h += '<div class="g card row" style="border-radius:22px">' + avHtml(m) + '<div class="grow col" style="gap:1px"><div class="t15 b ell">' + esc(m.nama || '-') + '</div>' + (m.nip ? '<div class="t12 muted">NIP ' + esc(nipFmt(m.nip)) + '</div>' : '') + '<div class="t12 muted">' + esc(m.bpp ? 'BPP ' + m.bpp : 'BPP belum diisi') + '</div></div></div>';
+    const it = (act, icn, label, extra) => '<button data-act="' + act + '"><span class="ico">' + ic(icn, 20) + '</span><span class="grow">' + label + '</span>' + (extra || '') + '<span style="color:var(--dim);display:flex">' + ic('chev', 18) + '</span></button>';
+    const zipSegera = (S.zips || []).filter((z) => z.sisa <= 7).length;
+    h += '<div class="g card menu col" style="gap:2px;padding:6px;border-radius:22px">' + it('editprof', 'pen', 'Edit profil') + it('chpass', 'lock', 'Ganti password') + it('storage', 'save', 'Upload & penyimpanan', pend ? '<span class="chip" style="background:var(--warn-t);color:var(--warn)">' + pend + ' antre</span>' : '')
+      + it('zips', 'zip', 'Eviden bulanan', (S.zips || []).length ? '<span class="chip" style="background:' + (zipSegera ? 'var(--warn-t);color:var(--warn)' : 'var(--chip);color:var(--accent)') + '">' + S.zips.length + ' ZIP</span>' : '')
+      + it('rekapSaya', 'sheet', 'Rekap angka (Excel)')
+      + '<button data-act="dark" role="switch" aria-checked="' + !!S.dark + '"><span class="ico">' + ic('moon', 20) + '</span><span class="grow">Mode gelap</span><span class="sw2 ' + (S.dark ? 'on' : '') + '"><i></i></span></button>'
+      + (WEB ? '' : '<button data-act="suara" role="switch" aria-checked="' + !!S.suara + '"><span class="ico">' + ic('vol', 20) + '</span><span class="grow">Suara pembuka</span><span class="sw2 ' + (S.suara ? 'on' : '') + '"><i></i></span></button>')
+      + (WEB ? '' : it('notif', 'bell', 'Tes notifikasi pengingat')) + '</div>';
+    if (WEB && IOS && !STANDALONE) h += '<div class="g card col" style="gap:4px"><div class="t13 b">Pasang PPL di Layar Utama</div><div class="t12 muted">Di Safari, tap tombol Bagikan (kotak dengan panah ke atas), terus pilih <b>Tambahkan ke Layar Utama</b>. Biar kebuka kayak app dan antrean foto nggak gampang ilang.</div></div>';
+    if (WEB) h += '<div class="t11 muted" style="text-align:center">Versi web nggak punya notif pengingat. Pasang APK kalau pakai Android.</div>';
+    h += '<div class="g card menu" style="padding:6px;border-radius:22px"><button data-act="logoutAsk" style="color:var(--pink)"><span class="ico" style="color:var(--pink)">' + ic('out', 20) + '</span><span class="grow">Keluar</span></button></div>';
+    h += '<div class="t11 muted" style="text-align:center">PPL · Planga Plongo Laporan · versi ' + esc(ver || '1.0') + '</div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function vEditProf() {
+    const m = S.me || {};
+    if (!S.pf) S.pf = { nama: m.nama || '', wil: (m.wil || []).join(', '), bpp: m.bpp || '', wa: m.wa || '', avatar: m.avatar || '' };
+    const P = S.pf;
+    const bpps = (S.cfg && S.cfg.bpp) || [];
+    let h = '<div>' + backBtn() + '</div><h1>Edit profil</h1><div class="g card col" style="gap:12px">';
+    h += '<div class="row"><button data-act="avOpen" aria-label="Ganti avatar" style="border:0;background:none;padding:0;position:relative">' + avHtml({ avatar: P.avatar, nama: P.nama || m.nama }) + '<span style="position:absolute;right:-2px;bottom:-2px;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--ink);display:flex;align-items:center;justify-content:center">' + ic('pen', 12) + '</span></button><div class="col" style="gap:2px"><div class="t14 b">@' + esc(m.username || '') + '</div><div class="t12 muted">NIP ' + esc(nipFmt(m.nip)) + ' ' + '</div><div class="t11 muted">Username & NIP cuma bisa diganti admin</div></div></div>';
+    h += '<label class="lbl">Nama lengkap<input class="inp" autocomplete="name" data-bind="pf.nama" value="' + esc(P.nama) + '"></label>';
+    h += '<label class="lbl">Wilayah binaan<input class="inp" data-bind="pf.wil" placeholder="mis. Gunungsari, Cibeber" value="' + esc(P.wil) + '"><span class="hint">Pisahin pakai koma, boleh lebih dari 3 desa</span></label>';
+    h += '<label class="lbl">BPP<select class="inp" data-bind="pf.bpp">' + ['<option value="">Pilih BPP</option>'].concat(bpps.map((b) => '<option ' + (b === P.bpp ? 'selected' : '') + '>' + esc(b) + '</option>')).join('') + '</select><span class="hint">Pindah BPP, folder eviden ikut pindah</span></label>';
+    h += '<label class="lbl">No. WhatsApp (opsional)<input class="inp" inputmode="tel" autocomplete="tel" data-bind="pf.wa" placeholder="08xxxxxxxxxx" value="' + esc(P.wa) + '"></label>';
+    h += '<div class="err" role="status">' + esc(S.pfErr) + '</div><button class="pri" data-act="pfSave" ' + (S.pfBusy ? 'disabled' : '') + '>' + (S.pfBusy ? '<span class="spin"></span>' : 'Simpan') + '</button></div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function vChPass() {
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll"><div>' + backBtn() + '</div><h1>Ganti password</h1><div class="g card col" style="gap:12px">' + pwFields(false) + '</div></main>' + nav() + '</div>';
+  }
+  function vStorage() {
+    const q = S.queue;
+    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>Upload & penyimpanan</h1><div class="sub">' + (!S.online ? 'Nggak ada sinyal, file nunggu sinyal' : S.srv ? esc(S.srv) : 'Online') + '</div></div>';
+    h += '<div class="g card col" style="gap:8px"><div class="t14 b">Antrean (' + q.length + ')</div>';
+    if (!q.length) h += '<div class="t13 muted">Semua file udah kekirim ke Drive 👍</div>';
+    q.forEach(function (x) {
+      const st = x.status === 'gagal' ? '<span class="chip" style="background:var(--pink-t);color:var(--pink)">Gagal</span>' : x.status === 'kirim' ? '<span class="chip" style="background:var(--warn-t);color:var(--warn)">Mengirim</span>' : '<span class="chip" style="background:var(--chip);color:var(--accent)">Antre</span>';
+      h += '<div class="row" style="gap:10px"><div class="tile" style="width:40px;aspect-ratio:3/4;flex-shrink:0">' + (x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '') + '</div><div class="grow col" style="gap:0"><div class="t13 sb ell">' + esc(x.form + (x.sub ? ' / ' + x.sub : '') + (x.kind ? ' · ' + x.kind : '')) + '</div><div class="t11 muted ell">' + esc(dayLabel(x.date) + ' · ' + x.kb + ' KB' + (x.err ? ' · ' + x.err : '')) + '</div></div>' + st + (x.status === 'gagal' ? '<button class="link t12" data-act="qDel" data-arg="' + x.qid + '">Hapus</button>' : '') + '</div>';
+    });
+    h += '</div><button class="pri" data-act="retry">' + ic('save', 18) + 'Coba kirim sekarang</button>';
+    h += '<div class="t12 muted">File yang antre dikirim otomatis begitu ada internet. Setelah terkirim, file besarnya langsung dihapus dari HP, cuma gambar kecilnya yang disimpan.</div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function vShare() {
+    const L = S.shared || [];
+    const fs = forms();
+    const f = fs.find((x) => x.name === S.shForm);
+    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>Kirim ke PPL</h1><div class="sub">' + L.length + ' gambar dari galeri. Pilih mau masuk folder mana.</div></div>';
+    h += '<div class="row" style="gap:8px;overflow-x:auto">' + L.slice(0, 6).map((x) => '<div class="tile" style="width:56px;flex-shrink:0;aspect-ratio:3/4">' + (x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '') + '</div>').join('') + '</div>';
+    h += '<div class="t12 sb muted">Tanggal laporan</div>' + '<div class="tabs">' + [0, 1, 2, 3, 4, 5, 6].map((i) => { const d = addDays(today(), -i); return '<button data-act="shDay" data-arg="' + i + '" class="' + (S.shDay === i ? 'on' : '') + '">' + (i === 0 ? 'Hari ini' : HR[parseD(d).getDay()] + ' ' + parseD(d).getDate()) + '</button>'; }).join('') + '</div>';
+    h += '<div class="t12 sb muted">Folder</div><div class="col" style="gap:8px">' + fs.map((x, i) => '<button class="folder g" style="padding:10px 12px;' + (x.name === S.shForm ? 'outline:2px solid var(--accent)' : '') + '" data-act="shForm" data-arg="' + esc(x.name) + '"><div class="icbox" style="width:36px;height:36px;border-radius:12px;background:' + TT[i % 5] + ';color:' + TC[i % 5] + '">' + ic('folder', 18) + '</div><div class="grow t14 b">' + esc(x.name) + '</div>' + (x.name === S.shForm ? '<span style="color:var(--accent)">' + ic('check', 18) + '</span>' : '') + '</button>').join('') + '</div>';
+    if (f && (f.type === 'Subfolder' || f.type === 'LCS')) h += '<div class="t12 sb muted">' + (f.type === 'LCS' ? 'LCS ke berapa' : 'Sub-folder') + '</div><div class="tabs">' + f.subs.map((s) => '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + esc(s) + '</button>').join('') + '</div>';
+    if (f && f.type === 'Foto') {
+      const dshare = addDays(today(), -S.shDay);
+      const nos = kunNos(dshare, f);
+      const opsi = nos.concat([nos[nos.length - 1] + 1]).map((n) => 'Kunjungan ' + n);
+      h += '<div class="t12 sb muted">Kunjungan ke berapa</div><div class="tabs" style="flex-wrap:wrap">' + opsi.map((s, i) => '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + (i === opsi.length - 1 ? s.replace('Kunjungan ', 'Baru (') + ')' : esc(s)) + '</button>').join('') + '</div>';
+    }
+    if (f && f.type === 'PMAAS') {
+      const dshare = addDays(today(), -S.shDay);
+      const nos = pmNos(dshare, f);
+      const opsi = nos.concat([nos[nos.length - 1] + 1]).map((n) => 'PMAAS ' + n);
+      const isiPm = pmaasTgl(dshare);
+      h += '<div class="t12 sb muted">Petani ke berapa</div><div class="tabs" style="flex-wrap:wrap">' + opsi.map((s, i) => { const no = Number(s.replace('PMAAS ', '')); const nm = isiPm[no] && isiPm[no].petani; return '<button data-act="shSub" data-arg="' + esc(s) + '" class="' + (S.shSub === s ? 'on' : '') + '">' + (i === opsi.length - 1 ? 'Petani baru (' + no + ')' : esc(nm ? no + '. ' + nm : 'Petani ' + no)) + '</button>'; }).join('') + '</div>';
+    }
+    if (f && f.type === 'LCS') h += '<div class="t12 sb muted">Jenis (cuma 1 gambar yang dipakai)</div><div class="tabs">' + LCS_KIND.map((k) => '<button data-act="shKind" data-arg="' + k + '" class="' + (S.shKind === k ? 'on' : '') + '">' + k + '</button>').join('') + '</div>';
+    h += '<button class="pri" data-act="shSend">' + ic('share', 18) + 'Kirim</button>';
+    return '<div class="screen"><main class="scroll nonav">' + h + '</main></div>';
+  }
+
+
+  /* ---------- Rekap angka (Excel) ---------- */
+  function rkPeriode(k) {
+    const t = today(), d = parseD(t);
+    if (k === '7') return [addDays(t, -6), t];
+    if (k === 'ini') return [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), t];
+    const a = new Date(d.getFullYear(), d.getMonth() - 1, 1), b = new Date(d.getFullYear(), d.getMonth(), 0);
+    return [ymd(a), ymd(b)];
+  }
+  function bukaRekap(scope) {
+    const p = rkPeriode('7');
+    S.rk = { scope: scope, from: p[0], to: p[1], quick: '7', data: null, busy: false, err: '', saved: null, saving: false };
+    go('rekap');
+    muatRekap();
+  }
+  function muatRekap() {
+    const R = S.rk;
+    if (!R) return;
+    if (!R.from || !R.to) { R.err = 'Isi tanggal Dari dan Sampai dulu'; return render(); }
+    if (R.from > R.to) { R.err = 'Tanggal Dari harus sebelum Sampai'; return render(); }
+    R.busy = true; R.err = ''; R.data = null; R.saved = null; render();
+    const minta = { from: R.from, to: R.to, scope: R.scope };
+    api('rekap', minta).then(function (r) {
+      if (S.rk !== R) return;
+      R.busy = false; R.data = r; render();
+    }, function (e) {
+      if (S.rk !== R) return;
+      R.busy = false; R.err = e.net && !e.server ? 'Rekap butuh internet. Coba lagi pas ada sinyal ya' : e.message; render();
+    });
+  }
+  function simpanRekap() {
+    const R = S.rk;
+    if (!R || !R.data || R.saving) return;
+    const info = { nama: (S.me && S.me.nama) || '', nip: (S.me && S.me.nip) || '', username: (S.me && S.me.username) || '' };
+    let b64, name;
+    try {
+      b64 = window.XLSX_MINI.toBase64(window.XLSX_MINI.build(window.REKAP.sheets(R.data, info)));
+      name = window.REKAP.fileName(R.data, info);
+    } catch (e) { return toast('Gagal bikin file Excel'); }
+    if (!N.saveFile) return toast('Unduh Excel cuma bisa di app HP');
+    R.saving = true; render();
+    nativeCall(function (id) { N.saveFile(id, name, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b64); }, 60000).then(function (r) {
+      R.saving = false;
+      if (r && r.ok) { R.saved = { uri: r.uri, name: name, folder: r.folder }; toast('Tersimpan di ' + (r.folder || 'Download')); }
+      else toast((r && r.err) || 'Gagal nyimpen file');
+      render();
+    });
+  }
+  function vRekap() {
+    const R = S.rk || { scope: 'saya' };
+    const bpp = R.scope === 'bpp';
+    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>' + (bpp ? 'Rekap BPP' : 'Rekap angka') + '</h1><div class="sub">' + (bpp ? 'Angka, kunjungan, dan PMAAS semua anggota BPP ' + esc((S.me && S.me.bpp) || '') : 'Angka, kunjungan, dan PMAAS yang kamu isi') + '. Tanggal yang nggak diisi dihitung 0.</div></div>';
+    h += '<div class="g card col" style="gap:10px"><div class="chips" role="group" aria-label="Pilihan cepat">'
+      + [['7', '7 hari terakhir'], ['ini', 'Bulan ini'], ['lalu', 'Bulan lalu']].map((q) => '<button data-act="rkQuick" data-arg="' + q[0] + '" class="' + (R.quick === q[0] ? 'on' : '') + '" aria-pressed="' + (R.quick === q[0]) + '">' + q[1] + '</button>').join('') + '</div>'
+      + '<div class="dates"><label class="lbl">Dari<input class="inp" type="date" data-bind="rk.from" value="' + esc(R.from || '') + '" max="' + today() + '"></label><label class="lbl">Sampai<input class="inp" type="date" data-bind="rk.to" value="' + esc(R.to || '') + '" max="' + today() + '"></label></div>'
+      + '<button class="sec" data-act="rkLoad" ' + (R.busy ? 'disabled' : '') + '>' + (R.busy ? 'Lagi ngambil data…' : 'Tampilkan') + '</button>'
+      + (R.err ? '<div class="err" role="status">' + esc(R.err) + '</div>' : '') + '</div>';
+    if (R.busy) h += '<div class="msg">Lagi ngambil angka dari Sheet…</div>';
+    if (R.data) {
+      const sum = window.REKAP.summary(R.data);
+      if (bpp) h += '<div class="t12 muted">' + R.data.anggota.length + ' anggota · ' + esc(dmy(R.data.from)) + ' s.d. ' + esc(dmy(R.data.to)) + '</div>';
+      sum.forEach(function (f) {
+        h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.form) + ';display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">Angka ' + esc(f.title) + '</span><span class="t11 muted">' + f.hari + ' dari ' + f.totalHari + ' hari terisi</span></div>'
+          + '<div class="bar" aria-hidden="true"><i style="width:' + Math.round((f.hari / Math.max(1, f.totalHari)) * 100) + '%"></i></div><div class="sgrid">'
+          + f.items.map((it) => '<div class="stat"><span class="t11 muted">' + esc(it.label) + '</span><b>' + fmtAngka(it.value) + (f.unit === 'ha' ? ' <small class="t12">ha</small>' : '') + '</b><span class="t11 muted">' + (it.terakhir ? (bpp ? 'jumlah angka terakhir tiap anggota' : 'angka terakhir diisi') : 'total') + '</span></div>').join('') + '</div></div>';
+      });
+      const ks = window.REKAP.kunjunganSummary(R.data);
+      if (ks) h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(R.data.formFoto) + ';display:flex">' + ic('team', 18) + '</span><span class="grow t14 b">' + esc(R.data.formFoto || 'Kunjungan') + '</span><span class="t11 muted">' + ks.hari + ' dari ' + ks.totalHari + ' hari ada kunjungan</span></div><div class="sgrid">'
+        + '<div class="stat"><span class="t11 muted">Jumlah kunjungan</span><b>' + ks.jumlah + '</b></div><div class="stat"><span class="t11 muted">Total peserta</span><b>' + ks.peserta + '</b></div>'
+        + '<div class="stat"><span class="t11 muted">Poktan dikunjungi</span><b>' + ks.poktan + '</b></div><div class="stat"><span class="t11 muted">Foto</span><b>' + ks.foto + '</b></div></div></div>';
+      const pms = window.REKAP.pmaasSummary ? window.REKAP.pmaasSummary(R.data) : null;
+      if (pms) h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(R.data.formPmaas) + ';display:flex">' + ic('user', 18) + '</span><span class="grow t14 b">' + esc(R.data.formPmaas || 'PMAAS') + '</span><span class="t11 muted">' + pms.hari + ' dari ' + pms.totalHari + ' hari ada entri</span></div><div class="sgrid">'
+        + '<div class="stat"><span class="t11 muted">Jumlah petani</span><b>' + pms.jumlah + '</b></div><div class="stat"><span class="t11 muted">Poktan</span><b>' + pms.poktan + '</b></div>'
+        + '<div class="stat"><span class="t11 muted">Screenshot</span><b>' + pms.ss + '</b></div></div></div>';
+      if (!sum.length && !ks && !pms) h += '<div class="msg">Belum ada data buat direkap</div>';
+      h += '<button class="pri" data-act="rkSave" ' + (R.saving ? 'disabled' : '') + '>' + (R.saving ? '<span class="spin"></span>' : ic('dl', 18) + 'Unduh Excel') + '</button>';
+      if (R.saved) h += '<div class="g card row" style="padding:10px 12px"><span style="color:var(--accent);display:flex">' + ic('check', 18) + '</span><div class="grow col" style="gap:0"><div class="t13 sb ell">' + esc(R.saved.name) + '</div><div class="t11 muted">Tersimpan di ' + esc(R.saved.folder || 'Download') + '</div></div>' + (R.saved.uri ? '<button class="btnBuka" data-act="rkOpen">Buka</button>' : '') + '</div>';
+      h += '<div class="t11 muted">Isi file: ' + (bpp ? 'lembar LTT per tanggal, anggota, dan desa; lembar KCD per tanggal, anggota, dan desa (anggota WAG tiap desa); lembar Kunjungan per kunjungan; lembar PMAAS per petani; plus total per anggota dan total BPP.' : 'lembar LTT per tanggal dan desa binaan, plus total per desa; lembar KCD per tanggal, dengan kolom anggota WAG tiap desa binaan; lembar Kunjungan berisi judul, poktan, desa, peserta, dan jumlah foto; lembar PMAAS berisi nama petani, poktan, desa, dan jumlah screenshot.') + ' Bisa dibuka di Excel, Google Sheets, atau WPS.</div>';
+    }
+    return art(bpp ? 'terraces' : 'terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  /* ---------- Pantau (admin BPP) ---------- */
+  const ST_LBL = { belum: ['Belum lapor', 'var(--pink-t)', 'var(--pink)'], kurang: ['Kurang', 'var(--warn-t)', 'var(--warn)'], evkurang: ['Eviden kurang', 'var(--t3)', 'var(--c3)'], beres: ['Beres', 'var(--chip)', 'var(--accent)'] };
+  function stChip(m) {
+    const L = ST_LBL[m.status] || ST_LBL.belum;
+    const txt = m.status === 'kurang' ? 'Kurang ' + (m.total - m.done) : L[0];
+    return '<span class="chip" style="background:' + L[1] + ';color:' + L[2] + '">' + txt + '</span>';
+  }
+  function muatPantau() {
+    const P = S.pt;
+    const date = addDays(today(), -P.dayOff);
+    P.busy = true; P.err = ''; render();
+    api('pantau', { date: date }).then(function (r) {
+      if (addDays(today(), -S.pt.dayOff) !== date) return;
+      P.busy = false; P.data = r; render();
+    }, function (e) { P.busy = false; P.err = e.net && !e.server ? 'Pantau butuh internet' : e.message; render(); });
+  }
+  function vPantau() {
+    const P = S.pt;
+    const date = addDays(today(), -P.dayOff);
+    const D = P.data && P.data.date === date ? P.data : null;
+    let h = '<div class="row" style="justify-content:space-between"><div class="col" style="gap:2px"><h1>Pantau</h1><div class="sub">BPP ' + esc((S.me && S.me.bpp) || '') + ' · cuma bisa lihat</div></div><button class="btnBuka" data-act="rekapBpp" style="display:flex;align-items:center;gap:6px">' + ic('sheet', 16) + 'Rekap BPP</button></div>';
+    h += '<div class="days g">' + [6, 5, 4, 3, 2, 1, 0].map(function (i) { const d = addDays(today(), -i), dd = parseD(d), on = P.dayOff === i; return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + esc(longDate(d)) + '" data-act="ptDay" data-arg="' + i + '"><small>' + HR[dd.getDay()] + '</small><b>' + dd.getDate() + '</b></button>'; }).join('') + '</div>';
+    if (D) {
+      const pct = D.total ? Math.round((D.beres / D.total) * 100) : 0;
+      h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + D.beres + ' dari ' + D.total + ' anggota beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
+      D.list.forEach(function (m) {
+        h += '<button class="mrow g" data-act="ptOpen" data-arg="' + esc(m.username) + '">' + avHtml(m, 's40') + '<div class="grow col" style="gap:1px"><div class="t14 b ell">' + esc(m.nama) + (m.admin ? ' <span class="t11 muted">(Admin)</span>' : '') + '</div><div class="t12 muted">Laporan ' + m.done + '/' + m.total + ' · Eviden ' + m.ev + '/' + m.evMax + '</div></div>' + stChip(m) + '</button>';
+      });
+    } else if (P.busy) h += '<div class="msg">Lagi ngambil data anggota…</div>';
+    if (P.err) h += '<div class="g card col" style="gap:8px"><div class="err">' + esc(P.err) + '</div><button class="sec" data-act="ptLoad">Coba lagi</button></div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function bukaAnggota(username) {
+    const date = addDays(today(), -S.pt.dayOff);
+    const m = S.pt.data && S.pt.data.list.find((x) => x.username === username);
+    S.pd = { username: username, date: date, info: m || null, data: null, busy: true, err: '', thumbs: {} };
+    go('pantaudet');
+    const PD = S.pd;
+    api('anggota', { username: username, date: date }).then(function (r) {
+      if (S.pd !== PD) return;
+      PD.busy = false; PD.data = r; render();
+      const ids = r.eviden.map((e) => e.id).filter(Boolean);
+      const ambil = function (i) {
+        if (i >= ids.length || S.pd !== PD) return;
+        api('thumbs', { ids: ids.slice(i, i + 12) }).then(function (t) { Object.assign(PD.thumbs, t.thumbs || {}); if (S.pd === PD) render(); ambil(i + 12); }, function () { /* biarin kosong */ });
+      };
+      ambil(0);
+    }, function (e) { if (S.pd !== PD) return; PD.busy = false; PD.err = e.net && !e.server ? 'Butuh internet' : e.message; render(); });
+  }
+  function waLink(m, date, D) {
+    let no = String(m.wa || '').replace(/[^0-9]/g, '');
+    if (!no) return '';
+    if (no.indexOf('0') === 0) no = '62' + no.slice(1);
+    const kurang = [];
+    if (m.belum && m.belum.length) kurang.push('belum dicentang: ' + m.belum.join(', '));
+    if (m.evKurang && m.evKurang.length) kurang.push('eviden belum lengkap: ' + m.evKurang.join(', '));
+    const teks = 'Halo ' + (m.nama || '') + ', laporan PPL ' + (date === today() ? 'hari ini' : 'tanggal ' + dmy(date)) + (kurang.length ? ' masih ada yang kurang: ' + kurang.join('; ') + '.' : ' dicek lagi ya.') + ' Semangat! 💪';
+    return 'https://wa.me/' + no + '?text=' + encodeURIComponent(teks);
+  }
+  function vPantauDet() {
+    const PD = S.pd;
+    if (!PD) return vPantau();
+    const D = PD.data;
+    const m = Object.assign({}, PD.info || {}, D ? { nama: D.me.nama, nip: D.me.nip, wa: D.me.wa, avatar: D.me.avatar, wil: D.me.wil } : {});
+    let h = '<div>' + backBtn() + '</div>';
+    h += '<div class="g card row" style="border-radius:22px">' + avHtml(m) + '<div class="grow col" style="gap:1px"><div class="t15 b ell">' + esc(m.nama || PD.username) + '</div>' + (m.nip ? '<div class="t12 muted">NIP ' + esc(nipFmt(m.nip)) + '</div>' : '') + '<div class="t12 muted">' + esc(m.wil && m.wil.length ? m.wil.join(', ') : 'Wilayah binaan belum diisi') + '</div><div class="t12 muted">' + esc(longDate(PD.date)) + '</div></div>' + (PD.info ? stChip(PD.info) : '') + '</div>';
+    if (PD.busy) h += '<div class="msg">Lagi ngambil laporan…</div>';
+    if (PD.err) h += '<div class="err">' + esc(PD.err) + '</div>';
+    if (D) {
+      h += '<div class="g card col" style="gap:0;padding:6px 14px">';
+      forms().forEach(function (f, i) {
+        const c = D.checks.find((x) => x.form === f.name && x.done);
+        const ev = D.eviden.filter((x) => x.form === f.name);
+        const ang = D.angka.filter((x) => x.form === f.name && x.values.some((v) => String(v).trim() !== '' && Number(String(v).replace(',', '.')) !== 0));
+        h += '<div class="frow"><div class="icbox" style="width:36px;height:36px;border-radius:12px;background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic(fIcon(f, i), 18) + '</div><div class="grow col" style="gap:1px"><div class="t14 b ell">' + esc(f.name) + '</div><div class="t12 muted">'
+          + (c ? 'Dicentang ' + esc(dots(c.at || '')) : '<span style="color:var(--pink)">Belum dicentang</span>') + ' · ' + ev.length + ' ' + unitWord(f).toLowerCase()
+          + (f.nums && f.nums.length ? ' · angka ' + (ang.length ? 'terisi' : 'kosong') : '')
+          + (f.type === 'Foto' && D.kunjungan && D.kunjungan.length ? ' · ' + D.kunjungan.length + ' kunjungan, ' + D.kunjungan.reduce((a, k) => a + (k.peserta || 0), 0) + ' peserta' : '') + '</div>'
+          + (f.type === 'PMAAS' && D.pmaas ? D.pmaas.map((k) => '<div class="t11 muted">' + k.no + '. ' + esc(k.petani || '(tanpa nama)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + '</div>').join('') : '')
+          + (f.type === 'Foto' && D.kunjungan ? D.kunjungan.map((k) => '<div class="t11 muted">' + k.no + '. ' + esc(k.judul || '(tanpa judul)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + ' · ' + (k.peserta || 0) + ' peserta</div>').join('') : '')
+          + '</div></div>';
+      });
+      h += '</div>';
+      if (D.eviden.length) {
+        h += '<div class="t12 sb muted">Eviden (' + D.eviden.length + ')</div><div class="grid">' + D.eviden.map(function (e) {
+          const t = PD.thumbs[e.id];
+          return '<div><button class="tile tbtn" data-act="pv" data-arg="a:' + esc(e.id) + '" aria-label="Lihat ' + esc(e.name) + '">' + (t ? '<img src="' + esc(t) + '" alt="">' : '<div class="ph"><i></i><i></i><i class="blk"></i><i></i></div>') + '</button><div class="cap ell">' + esc(e.form + (e.sub ? ' / ' + e.sub : '') + (e.kind ? ' · ' + e.kind : '')) + '</div></div>';
+        }).join('') + '</div>';
+      } else h += '<div class="msg">Belum ada eviden di tanggal ini</div>';
+      const wa = waLink(Object.assign({}, m, PD.info || {}), PD.date, D);
+      if (wa) h += '<button class="pri" data-act="open" data-arg="' + esc(wa) + '" style="background:#1f8f4e;color:#fff">' + ic('wa', 18) + 'Ingatkan lewat WA</button>';
+      else h += '<div class="t11 muted" style="text-align:center">Tombol WA muncul kalau anggota udah ngisi No. WhatsApp di profil</div>';
+    }
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  /* ---------- Eviden bulanan (ZIP) ---------- */
+  function muatZips() {
+    api('zips').then(function (r) { S.zips = r.zips || []; save('zips', S.zips); schedule(); render(); }, function () { /* pakai yang tersimpan */ });
+  }
+  function unduhZip(id) {
+    const z = (S.zips || []).find((x) => x.id === id);
+    if (!z || (S.dl[id] && S.dl[id].busy)) return;
+    if (!N.downloadZip) return toast('Unduh ZIP cuma bisa di app HP');
+    S.dl[id] = { busy: true, part: 0, parts: z.parts || 1 };
+    render();
+    nativeCall(function (cid) { S.dl[id].cid = cid; N.downloadZip(cid, JSON.stringify({ id: z.id, name: z.name, parts: z.parts || 1, token: S.token })); }, 1800000).then(function (r) {
+      if (r && r.ok) { S.dl[id] = { done: true, uri: r.uri, folder: r.folder }; toast('ZIP tersimpan di ' + (r.folder || 'Download')); }
+      else { S.dl[id] = { err: (r && r.err) || 'Unduhan gagal' }; }
+      render();
+    });
+  }
+  window.__dl = function (cid, part, parts) {
+    Object.keys(S.dl).forEach(function (k) { const d = S.dl[k]; if (d && d.cid === cid) { d.part = part; d.parts = parts; } });
+    if (S.view === 'zips') render();
+  };
+  function vZips() {
+    const list = S.zips || [];
+    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>Eviden bulanan</h1><div class="sub">Eviden disimpan di Drive 2 bulan. Tiap tanggal 1, ZIP bulan lalu dibikin (diperbarui tanggal 8 buat upload susulan), terus dihapus tanggal 1 bulan berikutnya.</div></div>';
+    if (!list.length) h += '<div class="g card col" style="gap:6px;align-items:center;text-align:center;padding:20px"><span style="color:var(--accent);display:flex">' + ic('zip', 28) + '</span><div class="t14 b">Belum ada ZIP</div><div class="t12 muted">ZIP eviden bulan ini dibikin otomatis tanggal 1 bulan depan.</div></div>';
+    list.forEach(function (z) {
+      const d = S.dl[z.id] || {};
+      const segera = z.sisa <= 7;
+      h += '<div class="g card col" style="gap:10px"><div class="row"><div class="icbox" style="background:' + (segera ? 'var(--warn-t)' : 'var(--tint)') + ';color:' + (segera ? 'var(--warn)' : 'var(--accent)') + '">' + ic('zip', 22) + '</div><div class="grow col" style="gap:1px"><div class="t15 b ell">' + esc(z.label) + '</div><div class="t12 muted">' + z.count + ' file · ' + (z.kb >= 1024 ? fmtAngka(z.kb / 1024) + ' MB' : z.kb + ' KB') + '</div><div class="t12 sb" style="color:' + (segera ? 'var(--warn)' : 'var(--muted)') + '">Dihapus ' + esc(dmy(z.hapus)) + ' · sisa ' + z.sisa + ' hari</div></div></div>';
+      if (d.busy) h += '<div class="col" style="gap:4px"><div class="t12 muted">Lagi ngunduh ' + (d.part || 0) + '/' + (d.parts || 1) + '…</div><div class="bar"><i style="width:' + Math.round(((d.part || 0) / Math.max(1, d.parts || 1)) * 100) + '%"></i></div></div>';
+      else if (d.done) h += '<div class="row" style="gap:8px"><span style="color:var(--accent);display:flex">' + ic('check', 18) + '</span><span class="grow t12 sb">Tersimpan di ' + esc(d.folder || 'Download') + '</span>' + (d.uri ? '<button class="btnBuka" data-act="zipOpen" data-arg="' + esc(z.id) + '">Buka</button>' : '') + '</div>';
+      else h += (d.err ? '<div class="err">' + esc(d.err) + '</div>' : '') + '<button class="sec" data-act="zipDl" data-arg="' + esc(z.id) + '" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('dl', 18) + 'Unduh ZIP</button>';
+      h += '</div>';
+    });
+    h += '<div class="t11 muted">' + (WEB ? 'ZIP masuk ke folder unduhan browser' + (IOS ? ' (aplikasi File → Unduhan)' : '') : 'ZIP masuk ke folder Download/PPL di HP') + '. Ukurannya lumayan, mending pakai Wi-Fi.</div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+
+  /* ---------- Update app ---------- */
+  function cekUpdate(manual) {
+    if (WEB) { if (manual) toast('Versi web selalu yang terbaru, cukup muat ulang halaman'); return; }
+    const v = S.cfg && S.cfg.version;
+    const ver = appVer();
+    if (v && v.latest && ver && cmpVer(v.latest, ver) > 0) {
+      if (!manual && S.updLater && !v.required) return;
+      if (S.dialog && S.dialog !== 'update') return;
+      S.upd = v; S.dialog = 'update'; render();
+    } else if (manual) toast('Udah versi terbaru (' + (ver || '-') + ')');
+  }
+
+  /* ---------- Lihat screenshot ---------- */
+  function pvKey(x) { return x.id ? 'i:' + x.id : 'q:' + (x.qid || ''); }
+  const FULL = {};
+  const FULL_ORDER = [];
+  function openViewer(arg) {
+    const parts = String(arg || '').split('|');
+    const key = parts[0], kind = parts[1] || '';
+    let v = null;
+    if (key.indexOf('a:') === 0) {
+      const id = key.slice(2);
+      const e = S.pd && S.pd.data && S.pd.data.eviden.find((x) => x.id === id);
+      if (!e) return;
+      v = { id: id, name: e.name, kb: e.kb, status: 'ok', src: FULL[id] || (S.pd.thumbs[id] || ''), loading: !FULL[id], date: e.date, form: e.form, sub: e.sub || '', ro: true };
+    } else if (key.indexOf('h:') === 0) {
+      const id = key.slice(2);
+      const e = S.data.eviden.find((x) => x.id === id) || (hData() && hData().eviden.find((x) => x.id === id));
+      if (!e) return;
+      v = { id: id, name: e.name, kb: e.kb, status: 'ok', src: FULL[id] || S.hthumbs[id] || thumbFor(e.name), loading: !FULL[id], date: e.date, form: e.form, sub: e.sub || '', ro: true };
+    } else if (key.indexOf('i:') === 0) {
+      const id = key.slice(2);
+      const e = S.data.eviden.find((x) => x.id === id);
+      if (!e) return;
+      v = { id: id, name: e.name, kb: e.kb, status: 'ok', src: FULL[id] || thumbFor(e.name), loading: !FULL[id], date: e.date, form: e.form, sub: e.sub || '' };
+    } else {
+      const q = S.queue.find((x) => x.qid === key.slice(2));
+      if (!q) return;
+      v = { qid: q.qid, name: '', kb: q.kb, status: q.status, err: q.err || '', src: q.file ? 'file://' + q.file : q.thumb, loading: false, date: q.date, form: q.form, sub: q.sub || '' };
+    }
+    v.kind = kind; v.zoom = false; v.anim = true; v.confirm = false; v.busy = false;
+    if (!v.qid) v.err = '';
+    S.viewer = v; render();
+    if (v.loading) {
+      api('thumb', { id: v.id, full: true }).then(function (r) {
+        const src = 'data:' + (r.mime || 'image/jpeg') + ';base64,' + r.data;
+        FULL[v.id] = src; FULL_ORDER.push(v.id);
+        while (FULL_ORDER.length > 8) delete FULL[FULL_ORDER.shift()];
+        if (S.viewer && S.viewer.id === v.id) { S.viewer.src = src; S.viewer.loading = false; render(); }
+      }, function (e) {
+        if (S.viewer && S.viewer.id === v.id) { S.viewer.loading = false; S.viewer.err = e.net ? 'Lagi offline, yang tampil gambar kecilnya dulu' : (e.message || 'Gambar penuh gagal dimuat'); render(); }
+      });
+    }
+  }
+  function viewer() {
+    const v = S.viewer;
+    if (!v) return '';
+    const st = v.status === 'ok' ? 'Terupload' : v.status === 'gagal' ? 'Gagal kirim' : v.status === 'kirim' ? 'Mengirim…' : 'Antre, belum terkirim';
+    const cls = v.anim ? 'viewer vin' : 'viewer';
+    v.anim = false;
+    let h = '<div class="' + cls + '" role="dialog" aria-modal="true" aria-label="Lihat screenshot">';
+    h += '<div class="vtop"><button class="vbtn" data-act="pvClose" aria-label="Tutup">' + ic('x', 22) + '</button><div class="grow col" style="gap:1px;min-width:0"><div class="t13 b ell">' + esc(v.name || (v.kind ? v.kind : 'Screenshot')) + '</div><div class="t11" style="opacity:.7">' + esc((v.kb ? v.kb + ' KB · ' : '') + st) + '</div></div></div>';
+    h += '<div class="vimg' + (v.zoom ? ' z' : '') + '" data-act="pvZoom">' + (v.src ? '<img src="' + esc(v.src) + '" alt="Screenshot">' : '<div class="t13" style="color:#fff;opacity:.7">Gambar belum ada di HP ini</div>') + '</div>';
+    h += '<div class="vfoot">';
+    if (v.loading) h += '<div class="vnote"><span class="spin"></span>Lagi ambil gambar asli dari Drive…</div>';
+    else if (v.err) h += '<div class="vnote">' + esc(v.err) + '</div>';
+    else h += '<div class="vnote">' + (v.zoom ? 'Tap gambar buat balik' : 'Tap gambar buat zoom') + '</div>';
+    if (v.confirm) {
+      h += '<div class="vconfirm"><div class="t14 b">Hapus screenshot ini?</div><div class="t12" style="opacity:.75">' + (v.id ? 'File di Drive ikut dibuang ke Sampah.' : 'Belum terkirim, langsung dihapus dari antrean.') + '</div><div class="row" style="gap:8px"><button class="vghost grow" data-act="pvNo">Batal</button><button class="vdanger grow" data-act="pvDelYes" ' + (v.busy ? 'disabled' : '') + '>' + (v.busy ? '<span class="spin"></span>' : 'Hapus') + '</button></div></div>';
+    } else if (v.ro && v.id) {
+      h += '<button class="pri" data-act="pvDl" ' + (FULL[v.id] && !v.busy ? '' : 'disabled') + '>' + (v.busy ? '<span class="spin"></span>' : ic('dl', 18) + 'Unduh gambar') + '</button>';
+    } else if (v.status !== 'kirim' && !v.ro) {
+      h += '<div class="row" style="gap:8px">';
+      if (v.id || v.kind) h += '<button class="pri grow" data-act="pvReplace">' + ic('addimg', 18) + 'Ganti' + (v.kind ? ' ' + esc(v.kind) : '') + '</button>';
+      h += '<button class="vghost' + (v.id || v.kind ? '' : ' grow') + '" data-act="pvDel">' + ic('trash', 18) + 'Hapus</button></div>';
+    }
+    h += '</div></div>';
+    return h;
+  }
+
+  function dialogs() {
+    if (S.viewer) return viewer();
+    if (S.dialog === 'avatar') {
+      const cur = S.avTmp != null ? S.avTmp : (S.pf && S.pf.avatar) || '';
+      const nama = (S.pf && S.pf.nama) || (S.me && S.me.nama) || '';
+      const keys = Object.keys(window.AVS || {});
+      return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Pilih avatar"><div class="t18 b">Pilih avatar</div><div class="avgrid" role="radiogroup">'
+        + '<button role="radio" aria-checked="' + (cur === '') + '" aria-label="Inisial nama" class="' + (cur === '' ? 'on' : '') + '" data-act="avPick" data-arg="">' + esc(initials(nama)) + '</button>'
+        + keys.map((k) => '<button role="radio" aria-checked="' + (cur === k) + '" aria-label="' + esc(window.AVS[k][0]) + '" class="' + (cur === k ? 'on' : '') + '" data-act="avPick" data-arg="' + k + '">' + window.AVS[k][1] + '</button>').join('')
+        + '</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-ok" data-act="avSave">Pakai</button></div></div></div>';
+    }
+    if (S.dialog === 'update' && S.upd) {
+      const U = S.upd;
+      return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Ada versi baru PPL"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('dl', 22) + '</div><div class="t18 b">Ada versi baru PPL</div><div class="t13 muted">Versi ' + esc(U.latest) + ' (sekarang ' + esc(appVer()) + ')' + (U.required ? '. Update ini wajib dipasang.' : '') + '</div>'
+        + (U.notes && U.notes.length ? '<div class="col" style="gap:4px"><div class="t12 b">Yang baru</div>' + U.notes.map((n) => '<div class="t13" style="display:flex;gap:6px"><span style="color:var(--accent)">•</span><span>' + esc(n) + '</span></div>').join('') + '</div>' : '')
+        + '<div class="t11 muted">Pasang di atas app lama aja, data tetap aman.</div><div class="btns">' + (U.required ? '' : '<button class="btn-ghost" data-act="updLater">Nanti</button>') + '<button class="btn-ok" data-act="updGo">Update sekarang</button></div></div></div>';
+    }
+    if (S.dialog === 'exit') return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Keluar dari PPL"><div class="icbox" style="background:var(--pink-t);color:var(--pink)">' + ic('out', 22) + '</div><div class="t18 b">Keluar dari PPL?</div><div class="t13 muted">Laporan dikit Ang, aja padu keluar-keluar saja!</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-danger" data-act="exitApp">Keluar</button></div></div></div>';
+    if (S.dialog === 'logout') return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Keluar dari akun"><div class="t18 b">Keluar dari akun?</div><div class="t13 muted">' + (S.queue.length ? 'Masih ada ' + S.queue.length + ' file yang belum terkirim. Kalau keluar sekarang, file itu ikut kehapus dari HP.' : 'Nanti harus masuk lagi pakai username dan password.') + '</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-danger" data-act="logout">Keluar</button></div></div></div>';
+    return '';
+  }
+
+  /* ================= Render ================= */
+  const root = document.getElementById('app');
+  let lastView = null;
+  function render(resetScroll) {
+    const V = { boot: () => art('dawn', 'bgfull'), landing: vLanding, login: vLogin, mustchange: vMustChange, today: vToday, history: vHistory, histday: vHistDay, eviden: vEviden, evform: vEvForm, evsub: vEvSub, evlcs: vEvLcs, profile: vProfile, editprof: vEditProf, chpass: vChPass, storage: vStorage, share: vShare, rekap: vRekap, pantau: vPantau, pantaudet: vPantauDet, zips: vZips };
+    const sc = root.querySelector('.scroll');
+    const top = sc && !resetScroll && lastView === S.view ? sc.scrollTop : 0;
+    const active = document.activeElement;
+    const focusKey = active && active.dataset ? (active.dataset.bind || active.dataset.num || active.dataset.kun || active.dataset.pm) : null;
+    const sel = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+    root.innerHTML = '<div class="app' + (S.dark ? ' dark' : '') + '">' + (V[S.view] || vToday)() + dialogs() + (S.toast ? '<div class="toast" role="status">' + esc(S.toast) + '</div>' : '') + (!S.online && S.token ? '<div class="offline">Nggak ada sinyal. Centang & upload disimpan dulu, dikirim pas ada sinyal.</div>' : (S.srv && S.token ? '<div class="offline">' + esc(S.srv) + '. Dicoba kirim lagi otomatis.</div>' : (WEB && S.token && S.queue.some((x) => x.status === 'antre' || x.status === 'kirim') ? '<div class="offline" style="background:#93c5fd;color:#0b2545">Jangan tutup PPL dulu, ' + S.queue.filter((x) => x.status === 'antre' || x.status === 'kirim').length + ' file lagi dikirim…</div>' : ''))) + '</div>';
+    const sc2 = root.querySelector('.scroll');
+    if (sc2) sc2.scrollTop = top;
+    lastView = S.view;
+    if (Object.keys(perluThumb).length) { clearTimeout(thumbT); thumbT = setTimeout(ambilThumbs, 400); }
+    if (focusKey) {
+      const el = root.querySelector('[data-bind="' + focusKey + '"],[data-num="' + focusKey + '"],[data-kun="' + focusKey + '"],[data-pm="' + focusKey + '"]');
+      if (el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* select */ } }
+    }
+  }
+
+  /* ================= Events ================= */
+  const ACT = {
+    back: back,
+    tab: (v) => { S.pf = null; S.reorder = false; go(v); if (v === 'pantau') muatPantau(); },
+    toLogin: () => { bangunin(); go('login'); },
+    eye: () => { S.login.show = !S.login.show; render(); },
+    remember: () => { S.login.remember = !S.login.remember; render(); },
+    pwShow: () => { S.pw.show = !S.pw.show; render(); },
+    pwForced: () => doChangePw(true),
+    pwSave: () => doChangePw(false),
+    check: (n) => toggleCheck(n),
+    open: (u) => { try { N.open(u); } catch (e) { window.open(u, '_blank'); } },
+    history: () => { go('history'); muatRiwayat(false); },
+    hmRetry: () => muatRiwayat(true),
+    histday: (d) => { S.histDate = d; go('histday'); },
+    day: (i) => { S.dayOff = Number(i); render(); },
+    evOpen: (n) => { S.evForm = n; S.evSub = null; S.ltW = 0; go('evform'); },
+    evSub: (s) => { S.evSub = s; S.ltW = 0; const f = forms().find((x) => x.name === S.evForm); go(f && f.type === 'LCS' ? 'evlcs' : 'evsub'); },
+    pick: () => { const f = forms().find((x) => x.name === S.evForm); if (f) pickAndQueue(f, S.view === 'evsub' ? S.evSub : '', '', true); },
+    pickKind: (k) => { const f = forms().find((x) => x.name === S.evForm); if (f) pickAndQueue(f, S.evSub, k, false); },
+    ltw: (i) => { S.ltW = Number(i); render(); },
+    pickKun: (n) => { const f = forms().find((x) => x.name === S.evForm); if (f) pickAndQueue(f, 'Kunjungan ' + n, '', true); },
+    kunTambah: () => { const d = addDays(today(), -S.dayOff); S.kunTambah[d] = (S.kunTambah[d] || 0) + 1; render(); },
+    kunHapus: (n) => {
+      const d = addDays(today(), -S.dayOff);
+      const ada = kunjunganTgl(d)[n];
+      delete S.kunEdit[d + '|' + n];
+      S.ops = S.ops.filter((o) => !(o.action === 'kunjungan' && o.date === d && Number(o.no) === Number(n)));
+      if (ada && (S.data.kunjungan || []).some((k) => k.date === d && Number(k.no) === Number(n))) S.ops.push({ action: 'hapusKunjungan', date: d, no: Number(n) });
+      else if (S.kunTambah[d]) S.kunTambah[d]--;
+      S.data.kunjungan = (S.data.kunjungan || []).filter((k) => !(k.date === d && Number(k.no) === Number(n)));
+      persist(); flush(); render(); toast('Kunjungan ' + n + ' dihapus');
+    },
+    pickPm: (n) => { const f = forms().find((x) => x.name === S.evForm); if (f) pickAndQueue(f, 'PMAAS ' + n, '', true); },
+    pmTambah: () => { const d = addDays(today(), -S.dayOff); S.pmTambah[d] = (S.pmTambah[d] || 0) + 1; render(); },
+    pmHapus: (n) => {
+      const d = addDays(today(), -S.dayOff);
+      const ada = pmaasTgl(d)[n];
+      delete S.pmEdit[d + '|' + n];
+      S.ops = S.ops.filter((o) => !(o.action === 'pmaas' && o.date === d && Number(o.no) === Number(n)));
+      if (ada && (S.data.pmaas || []).some((k) => k.date === d && Number(k.no) === Number(n))) S.ops.push({ action: 'hapusPmaas', date: d, no: Number(n) });
+      else if (S.pmTambah[d]) S.pmTambah[d]--;
+      S.data.pmaas = (S.data.pmaas || []).filter((k) => !(k.date === d && Number(k.no) === Number(n)));
+      persist(); flush(); render(); toast('Petani ' + n + ' dihapus');
+    },
+    suara: () => { S.suara = !S.suara; save('suara', S.suara); render(); if (S.suara) bunyiPembuka(); },
+    editprof: () => { S.pf = null; S.pfErr = ''; go('editprof'); },
+    pfSave: saveProfile,
+    chpass: () => { S.pw = { old: '', n1: '', n2: '', err: '', busy: false, show: false }; go('chpass'); },
+    storage: () => go('storage'),
+    notif: () => {
+      let r = '';
+      try { r = N.testNotif ? N.testNotif() : (N.askNotif(), 'asked'); } catch (e) { r = ''; }
+      if (r === 'asked') toast('Pilih \u201cIzinkan\u201d dulu, terus tap Tes notifikasi lagi ya');
+      else if (r === 'settings') toast('Notifikasi PPL lagi mati. Nyalain dulu di setelan yang kebuka ya');
+      else if (r === 'sent') toast('Notif tes dikirim. Tunggu 1 menit lagi buat tes alarm. Kalau nggak muncul, cek setelan baterai');
+      else toast('Tes notifikasi cuma jalan di app HP');
+    },
+    retry: () => { S.queue.forEach((x) => { if (x.status === 'gagal') { x.status = 'antre'; x.err = ''; } }); persist(); flush(); toast('Lagi dicoba kirim…'); },
+    qDel: (id) => { const x = S.queue.find((q) => q.qid === id); if (x) { try { N.remove(x.file); } catch (e) { /* */ } } S.queue = S.queue.filter((q) => q.qid !== id); persist(); render(); },
+    logoutAsk: () => { S.dialog = 'logout'; render(); },
+    logout: () => { S.queue.forEach((x) => { try { N.remove(x.file); } catch (e) { /* */ } }); api('logout').catch(function () { /* */ }); forceLogout(''); },
+    dlgClose: () => { S.dialog = null; render(); },
+    pv: openViewer,
+    pvClose: () => { S.viewer = null; render(); },
+    pvDl: () => {
+      const v = S.viewer;
+      if (!v || !v.id || !FULL[v.id] || v.busy) return;
+      if (!N.saveFile) return toast('Unduh cuma bisa di app HP');
+      const b64 = FULL[v.id].split(',')[1];
+      v.busy = true; render();
+      nativeCall(function (id) { N.saveFile(id, v.name || 'eviden.jpg', 'image/jpeg', b64); }, 60000).then(function (r) {
+        v.busy = false;
+        toast(r && r.ok ? 'Tersimpan di ' + (r.folder || 'Download') : (r && r.err) || 'Gagal nyimpen gambar');
+      });
+    },
+    pvZoom: () => { if (S.viewer && S.viewer.src) { S.viewer.zoom = !S.viewer.zoom; render(); } },
+    pvReplace: () => {
+      const v = S.viewer; if (!v) return;
+      const f = forms().find((x) => x.name === v.form); S.viewer = null; render();
+      if (!f) return;
+      if (v.kind) pickAndQueue(f, v.sub, v.kind, false, '', v.date);
+      else pickAndQueue(f, v.sub, '', false, v.id, v.date);
+    },
+    pvDel: () => { if (S.viewer) { S.viewer.confirm = true; render(); } },
+    pvNo: () => { if (S.viewer) { S.viewer.confirm = false; render(); } },
+    pvDelYes: () => {
+      const v = S.viewer; if (!v || v.busy) return;
+      if (v.qid) { ACT.qDel(v.qid); S.viewer = null; render(); return toast('Dihapus dari antrean'); }
+      v.busy = true; render();
+      api('hapusEviden', { id: v.id }).then(function () {
+        S.data.eviden = S.data.eviden.filter((e) => e.id !== v.id);
+        delete FULL[v.id];
+        S.viewer = null; render(); toast('Screenshot dihapus');
+      }, function (e) {
+        v.busy = false; v.confirm = false;
+        v.err = e.net && !e.server ? 'Butuh internet buat hapus, coba lagi pas ada sinyal' : e.message;
+        render();
+      });
+    },
+    exitApp: () => { S.dialog = null; render(); try { N.exit(); } catch (e) { /* */ } },
+    shForm: (n) => { S.shForm = n; S.shSub = ''; S.shKind = ''; render(); },
+    shSub: (s) => { S.shSub = s; render(); },
+    shKind: (k) => { S.shKind = k; render(); },
+    shDay: (i) => { S.shDay = Number(i); render(); },
+    shSend: sendShared,
+    // atur urutan form
+    ordUp: (n) => geserForm(n, -1),
+    ordDown: (n) => geserForm(n, 1),
+    ordDone: () => { S.reorder = false; render(); toast('Urutan form disimpan di HP ini'); },
+    // rekap
+    rekapSaya: () => bukaRekap('saya'),
+    rekapBpp: () => bukaRekap('bpp'),
+    rkQuick: (k) => { const p = rkPeriode(k); S.rk.from = p[0]; S.rk.to = p[1]; S.rk.quick = k; muatRekap(); },
+    rkLoad: () => { S.rk.quick = ''; muatRekap(); },
+    rkSave: simpanRekap,
+    rkOpen: () => { const r = S.rk && S.rk.saved; if (r && r.uri && !(N.openFile && N.openFile(r.uri, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))) toast('Belum ada aplikasi buat buka Excel. Coba pasang WPS atau Google Sheets'); },
+    // pantau
+    pantau: () => { go('pantau'); muatPantau(); },
+    ptDay: (i) => { S.pt.dayOff = Number(i); muatPantau(); },
+    ptLoad: muatPantau,
+    ptOpen: bukaAnggota,
+    // eviden bulanan
+    zips: () => { go('zips'); muatZips(); },
+    zipDl: unduhZip,
+    zipOpen: (id) => { const d = S.dl[id]; if (d && d.uri && !(N.openFile && N.openFile(d.uri, 'application/zip'))) toast('Buka lewat aplikasi File / Pengelola file, folder Download/PPL'); },
+    // tampilan
+    dark: () => { S.dark = !S.dark; save('dark', S.dark); try { N.theme(S.dark); } catch (e) { /* */ } render(); },
+    avOpen: () => { S.avTmp = (S.pf && S.pf.avatar) || ''; S.dialog = 'avatar'; render(); },
+    avPick: (k) => { S.avTmp = k || ''; render(); },
+    avSave: () => { if (S.pf) S.pf.avatar = S.avTmp || ''; S.dialog = null; render(); toast('Avatar diganti. Pencet Simpan biar tersimpan'); },
+    // update
+    cekUpdate: () => { toast('Ngecek update…'); refreshAll().then(function () { if (S.dialog !== 'update') cekUpdate(true); }); },
+    updLater: () => { S.updLater = true; S.dialog = null; render(); },
+    updGo: () => { const u = S.upd && S.upd.url; if (u) ACT.open(u); else toast('Link unduh belum diisi admin'); },
+  };
+  function geserForm(name, arah) {
+    const urut = formsUrut().map((f) => f.name);
+    const i = urut.indexOf(name), j = i + arah;
+    if (i < 0 || j < 0 || j >= urut.length) return;
+    urut.splice(j, 0, urut.splice(i, 1)[0]);
+    S.order = urut; save('order', urut); render();
+  }
+  // Tahan kartu form ±0,6 detik buat masuk mode atur urutan
+  let tahanT = null;
+  root.addEventListener('pointerdown', function (e) {
+    const card = e.target.closest && e.target.closest('[data-hold]');
+    if (!card || S.reorder || e.target.closest('button')) return;
+    clearTimeout(tahanT);
+    tahanT = setTimeout(function () { S.reorder = true; try { navigator.vibrate && navigator.vibrate(30); } catch (x) { /* */ } render(); }, 600);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) { root.addEventListener(ev, function () { clearTimeout(tahanT); }); });
+  root.addEventListener('scroll', function () { clearTimeout(tahanT); }, true);
+  root.addEventListener('click', function (e) {
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    e.preventDefault();
+    const fn = ACT[el.dataset.act];
+    if (fn) fn(el.dataset.arg, el);
+  });
+  root.addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (e.target.dataset.form === 'login') doLogin();
+  });
+  root.addEventListener('input', function (e) {
+    const el = e.target;
+    if (el.dataset.bind) {
+      const p = el.dataset.bind.split('.');
+      const obj = p[0] === 'login' ? S.login : p[0] === 'pw' ? S.pw : p[0] === 'pf' ? S.pf : p[0] === 'rk' ? S.rk : null;
+      if (obj) obj[p[1]] = el.value;
+      if (p[0] === 'rk' && S.rk) S.rk.quick = '';
+    } else if (el.dataset.num) {
+      const p = el.dataset.num.split('|');
+      saveNum(p[0], p[1], p[2], Number(p[3]), el.value);
+    } else if (el.dataset.kun) {
+      const p = el.dataset.kun.split('|');
+      editKun(p[0], p[1], p[2], el.value);
+    } else if (el.dataset.pm) {
+      const p = el.dataset.pm.split('|');
+      editPm(p[0], p[1], p[2], el.value);
+    }
+  });
+  // Kolom angka isinya 0: pas diketuk, 0-nya hilang biar tinggal ketik. Kalau dibiarkan kosong, nanti tersimpan 0 lagi.
+  root.addEventListener('focusin', function (e) {
+    const el = e.target;
+    if (!el.dataset || !(el.dataset.num || (el.dataset.kun && /\|peserta$/.test(el.dataset.kun))) || el.readOnly) return;
+    if (el.value === '0') el.value = '';
+    else { el._pilih = true; setTimeout(function () { try { el.select(); } catch (x) { /* */ } }, 0); }
+  });
+  root.addEventListener('click', function (e) {
+    const el = e.target;
+    if (el && el._pilih) { el._pilih = false; try { el.select(); } catch (x) { /* */ } }
+  });
+  root.addEventListener('change', function (e) {
+    const el = e.target;
+    if (el.dataset.bind && el.tagName === 'SELECT') { const p = el.dataset.bind.split('.'); if (p[0] === 'pf') S.pf[p[1]] = el.value; }
+    if (el.dataset.num) { const p = el.dataset.num.split('|'); commitNum(p[0], p[1], p[2]); }
+    if (el.dataset.kun) { const p = el.dataset.kun.split('|'); if (el.tagName === 'SELECT') editKun(p[0], p[1], p[2], el.value); commitKun(p[0], p[1]); }
+    if (el.dataset.pm) { const p = el.dataset.pm.split('|'); if (el.tagName === 'SELECT') editPm(p[0], p[1], p[2], el.value); commitPm(p[0], p[1]); }
+  });
+
+  /* ================= Boot ================= */
+  if (WEB) window.addEventListener('beforeunload', function (e) { if (S.queue.some((x) => x.status === 'antre' || x.status === 'kirim')) { e.preventDefault(); e.returnValue = ''; } });
+  window.__buka = function () {
+    let b = '';
+    try { b = N.takeBuka ? N.takeBuka() : ''; } catch (e) { b = ''; }
+    if (!b || !S.token) return;
+    if (b === 'pantau' && isAdmin()) { S.pt.dayOff = 0; S.hist = []; go('pantau'); muatPantau(); }
+    else if (b === 'zips') { S.hist = []; S.view = 'profile'; go('zips'); muatZips(); }
+  };
+  /* ---------- Layar pembuka: logo + PPL + DS . AL, tampil selama data diambil ---------- */
+  let splashEl = null, splashT0 = 0;
+  function bunyiPembuka() {
+    if (WEB) return;
+    try { const a = new Audio('towewew.mp3'); a.volume = 0.8; const pr = a.play(); if (pr && pr.catch) pr.catch(function () { /* diblok */ }); } catch (e) { /* */ }
+  }
+  function splashMulai() {
+    if (!window.PPL_LOGO || !document.body) return;
+    splashEl = document.createElement('div');
+    splashEl.id = 'splash';
+    if (S.dark) splashEl.className = 'dark';
+    splashEl.setAttribute('role', 'status');
+    splashEl.setAttribute('aria-label', 'Memuat PPL');
+    splashEl.innerHTML = '<div class="sic">' + window.PPL_LOGO + '</div><div class="stt"><h1><span>P</span><span>P</span><span>L</span></h1><p>Planga Plongo Laporan</p></div><div class="sdots"><i></i><i></i><i></i></div><div class="scr">DS . AL</div>';
+    document.body.appendChild(splashEl);
+    splashT0 = Date.now();
+    if (S.suara) bunyiPembuka();
+  }
+  function splashSelesai() {
+    if (!splashEl) return;
+    const el = splashEl;
+    splashEl = null;
+    setTimeout(function () {
+      const ikon = el.querySelector('.sic');
+      const tujuan = root.querySelector('.logo');
+      if (ikon) {
+        const a = ikon.getBoundingClientRect();
+        ikon.style.animation = 'none'; ikon.style.opacity = '1'; ikon.style.transform = 'none';
+        void ikon.offsetWidth;
+        ikon.style.transition = 'transform .7s cubic-bezier(.65,0,.25,1), border-radius .7s, box-shadow .7s';
+        if (tujuan) {
+          const b = tujuan.getBoundingClientRect();
+          const sc = b.width / a.width;
+          ikon.style.transform = 'translate(' + Math.round(b.left + b.width / 2 - (a.left + a.width / 2)) + 'px,' + Math.round(b.top + b.height / 2 - (a.top + a.height / 2)) + 'px) scale(' + sc.toFixed(3) + ')';
+          ikon.style.borderRadius = Math.round(18 / sc) + 'px';
+        } else {
+          ikon.style.transform = 'translateY(-60px) scale(.8)';
+        }
+      }
+      el.classList.add('out');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1100);
+    }, Math.max(0, 2300 - (Date.now() - splashT0)));
+  }
+  function boot() {
+    try { if (S.dark) N.theme(true); } catch (e) { /* */ }
+    splashMulai();
+    if (S.token && S.me) {
+      S.view = 'today';
+      render(true);
+      // Layar pembuka nunggu data server, tapi paling lama 8 detik (sinyal jelek tetap bisa kerja pakai data di HP)
+      const batas = setTimeout(splashSelesai, 8000);
+      refreshAll().then(function () { clearTimeout(batas); splashSelesai(); flush(); });
+      takeShared();
+      window.__buka();
+    } else {
+      S.view = 'landing';
+      render(true);
+      bangunin();
+      splashSelesai();
+    }
+  }
+  boot();
+})();
