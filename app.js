@@ -942,7 +942,13 @@
       + '<button data-act="dark" role="switch" aria-checked="' + !!S.dark + '"><span class="ico">' + ic('moon', 20) + '</span><span class="grow">Mode gelap</span><span class="sw2 ' + (S.dark ? 'on' : '') + '"><i></i></span></button>'
       + (WEB ? '' : '<button data-act="suara" role="switch" aria-checked="' + !!S.suara + '"><span class="ico">' + ic('vol', 20) + '</span><span class="grow">Suara pembuka</span><span class="sw2 ' + (S.suara ? 'on' : '') + '"><i></i></span></button>')
       + (WEB ? '' : it('notif', 'bell', 'Tes notifikasi pengingat')) + '</div>';
-    if (WEB && IOS && !STANDALONE) h += '<div class="g card col" style="gap:4px"><div class="t13 b">Pasang PPL di Layar Utama</div><div class="t12 muted">Di Safari, tap tombol Bagikan (kotak dengan panah ke atas), terus pilih <b>Tambahkan ke Layar Utama</b>. Biar kebuka kayak app dan antrean foto nggak gampang ilang.</div></div>';
+    if (WEB && IOS && !STANDALONE) {
+      const ua = navigator.userAgent;
+      const cara = /CriOS/.test(ua) ? 'Di Chrome, pencet tombol Bagikan di sebelah alamat web (kanan atas), terus pilih <b>Tambahkan ke Layar Utama</b>.'
+        : /FxiOS|EdgiOS|OPiOS/.test(ua) ? 'Pencet tombol Bagikan di browser ini, terus pilih <b>Tambahkan ke Layar Utama</b>. Kalau nggak ada, buka link PPL di Safari.'
+          : 'Di Safari, pencet tombol Bagikan (kotak dengan panah ke atas; di iOS baru ada di menu •••), terus pilih <b>Tambahkan ke Layar Utama</b>.';
+      h += '<div class="g card col" style="gap:4px"><div class="t13 b">Pasang PPL di Layar Utama</div><div class="t12 muted">' + cara + ' Biar kebuka kayak app dan antrean foto nggak gampang ilang.</div></div>';
+    }
     if (WEB) h += '<div class="t11 muted" style="text-align:center">Versi web nggak punya notif pengingat. Pasang APK kalau pakai Android.</div>';
     h += '<div class="g card menu" style="padding:6px;border-radius:22px"><button data-act="logoutAsk" style="color:var(--pink)"><span class="ico" style="color:var(--pink)">' + ic('out', 20) + '</span><span class="grow">Keluar</span></button></div>';
     h += '<div class="t11 muted" style="text-align:center">PPL · Planga Plongo Laporan · versi ' + esc(ver || '1.0') + '</div>';
