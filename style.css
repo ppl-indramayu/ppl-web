@@ -240,3 +240,13 @@ button.tile.tbtn{display:block;width:100%;padding:0;font:inherit;cursor:pointer}
 @keyframes splDrip{0%{opacity:0;transform:translateY(-6px)}15%{opacity:1}70%{opacity:1;transform:translateY(14px)}100%{opacity:0;transform:translateY(22px)}}
 @keyframes splTw{0%{opacity:0;transform:scale(.2) rotate(-60deg)}35%{opacity:1;transform:scale(1.15) rotate(10deg)}60%{opacity:1;transform:scale(.9)}100%{opacity:0;transform:scale(.3) rotate(40deg)}}
 @media (prefers-reduced-motion:reduce){#splash *,.lgo *{animation-duration:.01s!important;animation-iteration-count:1!important}}
+.simpanbar{gap:10px;align-items:center;margin-top:2px}
+.st{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700}
+.st-ok{color:var(--accent)}
+.st-e{color:var(--warn)}
+.st-k{color:var(--muted,#64748b)}
+.btnSimpan{flex-shrink:0;height:38px;padding:0 18px;border-radius:12px;border:0;background:var(--accent);color:#fff;font-weight:800;font-size:13px}
+.btnSimpan:active{transform:scale(.96)}
+.cari{display:flex;align-items:center;gap:10px;border-radius:16px;padding:0 14px;height:48px;border:1px solid var(--glass-b);color:var(--muted)}
+.cari input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:14px;color:var(--text);outline:none;height:100%}
+.cari input::placeholder{color:var(--dim)}

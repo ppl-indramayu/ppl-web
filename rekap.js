@@ -4,6 +4,11 @@
 
   const pad = (n) => ('0' + n).slice(-2);
   const dmy = (s) => s.split('-').reverse().join('-');
+  // Rekap se-kabupaten (Super Admin) dapat kolom BPP tambahan
+  const kolNama = (data) => (data.kab ? ['Nama', 'NIP', 'BPP'] : ['Nama', 'NIP']);
+  const isiNama = (data, ag, user) => { const r = [ag.nama || user || '', ag.nip || '']; if (data.kab) r.push(ag.bpp || ''); return r; };
+  const lebarNama = (data) => (data.kab ? [24, 21, 18] : [24, 21]);
+  const lblBpp = (data) => (data.kab ? ' · Se-kabupaten' : ' · BPP ' + (data.bpp || ''));
   function tanggal(from, to) {
     const out = [];
     const p = from.split('-').map(Number);
@@ -79,7 +84,7 @@
     const title = f.numsSub || f.name;
     const n = f.nums.length, nd = f.numsDesa.length;
     const rows = [];
-    rows.push([{ v: 'Rekap Angka ' + title + (bpp ? ' · BPP ' + (data.bpp || '') : ''), s: 6 }]);
+    rows.push([{ v: 'Rekap Angka ' + title + (bpp ? lblBpp(data) : ''), s: 6 }]);
     rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
     rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to) + ' · tanggal yang tidak diisi dihitung 0', s: 7 }]);
     rows.push([]);
@@ -106,14 +111,14 @@
       if (desas.length > 1) f.numsDesa.forEach((nm, k) => { rows.push([T(nm + ' semua desa'), TN(td.total[k])]); });
       widths = [13].concat(head.slice(1).map((x) => Math.max(12, Math.min(30, x.length + 2))));
     } else {
-      const head = ['Tanggal', 'Nama', 'NIP', 'Desa'].concat(f.nums).concat(f.numsDesa);
+      const head = ['Tanggal'].concat(kolNama(data)).concat(['Desa']).concat(f.nums).concat(f.numsDesa);
       rows.push(head.map(H));
       P.dates.forEach(function (d) {
         data.anggota.forEach(function (ag) {
           const desas = P.desaDari(ag, f.name).filter(Boolean);
           const g = P.nilai(ag.username, f.name, '', d);
           (desas.length ? desas : ['']).forEach(function (ds, i) {
-            const row = [dmy(d), ag.nama, ag.nip, ds || '-'];
+            const row = [dmy(d)].concat(isiNama(data, ag)).concat([ds || '-']);
             for (let k = 0; k < n; k++) row.push(i === 0 ? r4(g[k] || 0) : '');
             const v = ds ? P.nilai(ag.username, f.name, ds, d) : [];
             for (let k = 0; k < nd; k++) row.push(ds ? r4(v[k] || 0) : '');
@@ -127,10 +132,10 @@
         const tg = totalAnggota(P, f, ag), td = totalDesa(P, f, ag);
         const vals = f.nums.map((nm, k) => (pakaiTerakhir(nm) ? tg.last[k] : tg.sum[k])).concat(td.total);
         vals.forEach((x, k) => { totalBpp[k] += x; });
-        isi('Total ' + ag.nama, 4, vals);
+        isi('Total ' + ag.nama, 2 + kolNama(data).length, vals);
       });
-      isi('TOTAL BPP', 4, totalBpp.map(r4));
-      widths = [13, 24, 21, 16].concat(f.nums.concat(f.numsDesa).map((x) => Math.max(12, Math.min(24, x.length + 2))));
+      isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), 2 + kolNama(data).length, totalBpp.map(r4));
+      widths = [13].concat(lebarNama(data)).concat([16]).concat(f.nums.concat(f.numsDesa).map((x) => Math.max(12, Math.min(24, x.length + 2))));
     }
     const ket = f.nums.concat(f.numsDesa).filter(pakaiTerakhir);
     if (ket.length) rows.push([{ v: 'Kolom ' + ket.join(', ') + ' di baris total pakai angka terakhir yang diisi tiap desa (bukan dijumlah), lalu dijumlah semua desa.', s: 7 }]);
@@ -173,11 +178,11 @@
       const title = f.numsSub || f.name;
       const n = f.nums.length;
       const rows = [];
-      rows.push([{ v: 'Rekap Angka ' + title + (bpp ? ' · BPP ' + (data.bpp || '') : ''), s: 6 }]);
+      rows.push([{ v: 'Rekap Angka ' + title + (bpp ? lblBpp(data) : ''), s: 6 }]);
       rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
       rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to) + (f.unit ? ' · satuan ' + (f.unit === 'ha' ? 'hektar' : f.unit) : '') + ' · tanggal yang tidak diisi dihitung 0', s: 7 }]);
       rows.push([]);
-      const head = ['Tanggal'].concat(bpp ? ['Nama', 'NIP'] : []).concat(f.numsPerDesa ? ['Desa'] : []).concat(f.nums);
+      const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(f.numsPerDesa ? ['Desa'] : []).concat(f.nums);
       rows.push(head.map(H));
       const lead = head.length - n;
       P.dates.forEach(function (d) {
@@ -185,7 +190,7 @@
           const desas = f.numsPerDesa ? P.desaDari(ag, f.name) : [''];
           desas.forEach(function (ds) {
             const v = P.nilai(ag.username, f.name, ds, d);
-            const row = [dmy(d)].concat(bpp ? [ag.nama, ag.nip] : []).concat(f.numsPerDesa ? [ds || '-'] : []);
+            const row = [dmy(d)].concat(bpp ? isiNama(data, ag) : []).concat(f.numsPerDesa ? [ds || '-'] : []);
             for (let k = 0; k < n; k++) row.push(r4(v[k] || 0));
             rows.push(row);
           });
@@ -203,7 +208,7 @@
           v.forEach((x, k) => { totalBpp[k] += x; });
           isi('Total ' + ag.nama, v);
         });
-        isi('TOTAL BPP', totalBpp.map(r4));
+        isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), totalBpp.map(r4));
       } else {
         const ag = data.anggota[0];
         if (f.numsPerDesa) {
@@ -219,7 +224,7 @@
         isi(f.numsPerDesa ? 'TOTAL SEMUA' : 'TOTAL', pilih(totalAnggota(P, f, ag)));
       }
       if (ket) rows.push([{ v: 'Kolom ' + f.nums.filter(pakaiTerakhir).join(', ') + ' di baris total pakai angka terakhir yang diisi (bukan dijumlah).', s: 7 }]);
-      const widths = [13].concat(bpp ? [24, 21] : []).concat(f.numsPerDesa ? [16] : []).concat(f.nums.map((x) => Math.max(12, Math.min(22, x.length + 2))));
+      const widths = [13].concat(bpp ? lebarNama(data) : []).concat(f.numsPerDesa ? [16] : []).concat(f.nums.map((x) => Math.max(12, Math.min(22, x.length + 2))));
       return { name: title, rows: rows, widths: widths, freeze: 5 };
     });
   }
@@ -245,15 +250,15 @@
     data.anggota.forEach((a) => { nama[low(a.username)] = a; });
     if (bpp) K.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : String((nama[low(a.user)] || {}).nama).localeCompare(String((nama[low(b.user)] || {}).nama)) || a.no - b.no));
     const rows = [];
-    rows.push([{ v: 'Rekap ' + data.formFoto + (bpp ? ' · BPP ' + (data.bpp || '') : ''), s: 6 }]);
+    rows.push([{ v: 'Rekap ' + data.formFoto + (bpp ? lblBpp(data) : ''), s: 6 }]);
     rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
     rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to), s: 7 }]);
     rows.push([]);
-    const head = ['Tanggal'].concat(bpp ? ['Nama', 'NIP'] : []).concat(['Ke-', 'Judul kunjungan', 'Poktan', 'Desa', 'Jumlah peserta', 'Jumlah foto']);
+    const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(['Ke-', 'Judul kunjungan', 'Poktan', 'Desa', 'Jumlah peserta', 'Jumlah foto']);
     rows.push(head.map(H));
     K.forEach(function (k) {
       const ag = nama[low(k.user)] || {};
-      rows.push([dmy(k.date)].concat(bpp ? [ag.nama || k.user || '', ag.nip || ''] : []).concat([k.no, k.judul || '-', k.poktan || '-', k.desa || '-', Number(k.peserta) || 0, Number(k.foto) || 0]));
+      rows.push([dmy(k.date)].concat(bpp ? isiNama(data, ag, k.user) : []).concat([k.no, k.judul || '-', k.poktan || '-', k.desa || '-', Number(k.peserta) || 0, Number(k.foto) || 0]));
     });
     if (!K.length) rows.push([{ v: 'Belum ada kunjungan di periode ini', s: 7 }]);
     rows.push([]);
@@ -262,11 +267,11 @@
     const jumlahDari = (list) => [list.length, list.reduce((a, k) => a + (Number(k.peserta) || 0), 0), list.reduce((a, k) => a + (Number(k.foto) || 0), 0)];
     if (bpp) {
       data.anggota.forEach(function (ag) { const t = jumlahDari(K.filter((k) => low(k.user) === low(ag.username))); isi('Total ' + ag.nama, t[0], t[1], t[2]); });
-      const t = jumlahDari(K); isi('TOTAL BPP', t[0], t[1], t[2]);
+      const t = jumlahDari(K); isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), t[0], t[1], t[2]);
     } else {
       const t = jumlahDari(K); isi('TOTAL', t[0], t[1], t[2]);
     }
-    const widths = [13].concat(bpp ? [24, 21] : []).concat([6, 34, 22, 16, 15, 12]);
+    const widths = [13].concat(bpp ? lebarNama(data) : []).concat([6, 34, 22, 16, 15, 12]);
     return { name: 'Kunjungan', rows: rows, widths: widths, freeze: 5 };
   }
 
@@ -288,15 +293,15 @@
     data.anggota.forEach((a) => { nama[low(a.username)] = a; });
     if (bpp) L.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : String((nama[low(a.user)] || {}).nama).localeCompare(String((nama[low(b.user)] || {}).nama)) || a.no - b.no));
     const rows = [];
-    rows.push([{ v: 'Rekap ' + data.formPmaas + (bpp ? ' · BPP ' + (data.bpp || '') : ''), s: 6 }]);
+    rows.push([{ v: 'Rekap ' + data.formPmaas + (bpp ? lblBpp(data) : ''), s: 6 }]);
     rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
     rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to), s: 7 }]);
     rows.push([]);
-    const head = ['Tanggal'].concat(bpp ? ['Nama', 'NIP'] : []).concat(['Ke-', 'Nama petani', 'Nama poktan', 'Desa', 'Jumlah screenshot']);
+    const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(['Ke-', 'Nama petani', 'Nama poktan', 'Desa', 'Jumlah screenshot']);
     rows.push(head.map(H));
     L.forEach(function (k) {
       const ag = nama[low(k.user)] || {};
-      rows.push([dmy(k.date)].concat(bpp ? [ag.nama || k.user || '', ag.nip || ''] : []).concat([k.no, k.petani || '-', k.poktan || '-', k.desa || '-', Number(k.ss) || 0]));
+      rows.push([dmy(k.date)].concat(bpp ? isiNama(data, ag, k.user) : []).concat([k.no, k.petani || '-', k.poktan || '-', k.desa || '-', Number(k.ss) || 0]));
     });
     if (!L.length) rows.push([{ v: 'Belum ada entri PMAAS di periode ini', s: 7 }]);
     rows.push([]);
@@ -305,18 +310,18 @@
     const jumlahDari = (list) => [list.length, list.reduce((a, k) => a + (Number(k.ss) || 0), 0)];
     if (bpp) {
       data.anggota.forEach(function (ag) { const t = jumlahDari(L.filter((k) => low(k.user) === low(ag.username))); isi('Total ' + ag.nama, t[0], t[1]); });
-      const t = jumlahDari(L); isi('TOTAL BPP', t[0], t[1]);
+      const t = jumlahDari(L); isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), t[0], t[1]);
     } else {
       const t = jumlahDari(L); isi('TOTAL', t[0], t[1]);
     }
-    const widths = [13].concat(bpp ? [24, 21] : []).concat([6, 26, 22, 16, 18]);
+    const widths = [13].concat(bpp ? lebarNama(data) : []).concat([6, 26, 22, 16, 18]);
     return { name: 'PMAAS', rows: rows, widths: widths, freeze: 5 };
   }
 
   function fileName(data, info) {
     const per = dmy(data.from) + ' sd ' + dmy(data.to);
     const bersih = (s) => String(s || '').replace(/[^0-9A-Za-z \-_.]/g, '').trim();
-    return data.scope === 'bpp' ? 'Rekap BPP ' + bersih(data.bpp) + ' ' + per + '.xlsx' : 'Rekap Angka ' + per + ' - ' + bersih(info.nip || info.username) + '.xlsx';
+    return data.kab ? 'Rekap Kabupaten ' + per + '.xlsx' : data.scope === 'bpp' ? 'Rekap BPP ' + bersih(data.bpp) + ' ' + per + '.xlsx' : 'Rekap Angka ' + per + ' - ' + bersih(info.nip || info.username) + '.xlsx';
   }
 
   function semuaSheet(data, info) {

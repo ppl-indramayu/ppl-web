@@ -69,7 +69,7 @@
     pw: { old: '', n1: '', n2: '', err: '', busy: false, show: false }, pf: null, pfErr: '', pfBusy: false,
     shared: null, shForm: null, shSub: '', shKind: '', shDay: 0, histDate: null, numEdit: {}, syncing: false,
     dark: load('dark', false), order: load('order', []), zips: load('zips', []), reorder: false,
-    rk: null, pt: { dayOff: 0, data: null, busy: false, err: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, hm: null, hthumbs: {}, lcsN: load('lcsn', {}), suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
+    rk: null, pt: { dayOff: 0, data: null, busy: false, err: '', bpp: '', q: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, hm: null, hthumbs: {}, lcsN: load('lcsn', {}), suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
   };
   // Yang tadinya "Mengirim" waktu app ditutup, balik jadi antre
   S.queue.forEach(function (x) { if (x.status === 'kirim') x.status = 'antre'; });
@@ -106,7 +106,8 @@
   const fTint = (name) => TT[Math.max(0, formIdx(name)) % 5];
   const fIcon = (f, i) => (f.name === 'G-form PMAAS' ? 'f2' : FICON[f.type] || ['f1', 'f4', 'f0', 'f2', 'f3'][i % 5]);
   const unitWord = (f) => (f.type === 'Foto' ? 'Foto' : 'Screenshot');
-  const isAdmin = () => !!(S.me && S.me.peran === 'Admin BPP');
+  const isSuper = () => !!(S.me && S.me.peran === 'Super Admin');
+  const isAdmin = () => !!(S.me && (S.me.peran === 'Admin BPP' || S.me.peran === 'Super Admin'));
   /** Daftar form sesuai urutan yang diatur di HP ini (tahan kartu form di Laporan). */
   function formsUrut() {
     const fs = forms().slice();
@@ -237,6 +238,8 @@
     if (S.view === 'mustchange') { S.dialog = 'exit'; return render(); }
     if (S.view === 'today') { S.dialog = 'exit'; return render(); }
     if (S.view === 'share') { S.shared = null; }
+    if (S.view === 'pantau' && S.pt.bpp) { S.pt.bpp = ''; return render(true); }
+    if (S.view === 'pantau' && isSuper()) { if (WEB) return true; S.dialog = 'exit'; return render(); }
     if (S.hist.length) { S.view = S.hist.pop(); return render(true); }
     if (TABS.indexOf(S.view) >= 0) return go('today');
     go('today');
@@ -327,7 +330,8 @@
     if (!S.cfg) return;
     const t = today();
     const payload = {
-      date: t, forms: forms().map((f) => ({ name: f.name, deadline: f.deadline })), done: forms().filter((f) => isDone(t, f.name)).map((f) => f.name),
+      // Super Admin cuma mantau, nggak dapat pengingat centang form
+      date: t, forms: isSuper() ? [] : forms().map((f) => ({ name: f.name, deadline: f.deadline })), done: forms().filter((f) => isDone(t, f.name)).map((f) => f.name),
       admin: isAdmin(), token: isAdmin() ? S.token : '', zips: (S.zips || []).map((z) => ({ label: z.label, hapus: z.hapus })),
     };
     try { N.reminders(JSON.stringify(payload)); } catch (e) { /* abaikan */ }
@@ -482,6 +486,7 @@
     const rkBpp = v === 'rekap' && S.rk && S.rk.scope === 'bpp';
     const onP = ['profile', 'editprof', 'chpass', 'storage', 'zips'].indexOf(v) >= 0 || (v === 'rekap' && !rkBpp);
     const onT = v === 'pantau' || v === 'pantaudet' || rkBpp;
+    if (isSuper()) return '<nav class="nav">' + b('pantau', 'Pantau', 'team', onT) + b('profile', 'Profil', 'user', onP) + '</nav>';
     return '<nav class="nav">' + b('today', 'Laporan', 'clip', onL) + b('eviden', 'Eviden', 'img', onE) + (isAdmin() ? b('pantau', 'Pantau', 'team', onT) : '') + b('profile', 'Profil', 'user', onP) + '</nav>';
   }
   function backBtn() { return '<button class="back g" data-act="back" aria-label="Kembali">' + ic('back', 20) + '</button>'; }
@@ -706,6 +711,52 @@
       return '<div><button class="tile tbtn" data-act="pv" data-arg="' + esc(pvKey(x)) + '" aria-label="Lihat screenshot ' + (k + 1) + '">' + img + bd + '</button><div class="cap">' + esc(cap || '#' + (k + 1)) + '</div></div>';
     }).join('') + '</div>';
   }
+
+  /* ---------- Tanda simpan + tombol Simpan di kartu isian ----------
+     spec = jenis~tanggal~form/no~desa1^desa2 ; jenis n=angka, k=kunjungan, p=PMAAS */
+  function stSpec(jenis, date, a, desas) { return [jenis, date, a, (desas || ['']).join('^')].join('~'); }
+  function stState(spec) {
+    const p = spec.split('~'), j = p[0], date = p[1], a = p[2], ds = p[3].split('^');
+    let edit, op;
+    if (j === 'n') {
+      edit = ds.some((d) => S.numEdit[date + '|' + a + '|' + d]);
+      op = S.ops.some((o) => o.action === 'angka' && o.date === date && o.form === a && ds.indexOf(o.desa || '') >= 0);
+    } else {
+      const E = j === 'k' ? S.kunEdit : S.pmEdit, act = j === 'k' ? 'kunjungan' : 'pmaas';
+      edit = !!E[date + '|' + a];
+      op = S.ops.some((o) => o.action === act && o.date === date && String(o.no) === String(a));
+    }
+    return edit ? 'edit' : op ? (S.online ? 'kirim' : 'hp') : 'ok';
+  }
+  function stHtml(spec) {
+    const st = stState(spec);
+    if (st === 'edit') return '<span class="st st-e">● Belum disimpan</span>';
+    if (st === 'kirim') return '<span class="st st-k">Menyimpan…</span>';
+    if (st === 'hp') return '<span class="st st-k">Tersimpan di HP · dikirim pas ada sinyal</span>';
+    return '<span class="st st-ok">' + ic('check', 14) + ' Tersimpan</span>';
+  }
+  function barSimpan(spec) {
+    return '<div class="row simpanbar"><span class="grow" data-st="' + esc(spec) + '">' + stHtml(spec) + '</span><button type="button" class="btnSimpan" data-act="simpanIsi" data-arg="' + esc(spec) + '">Simpan</button></div>';
+  }
+  function simpanIsi(spec) {
+    const a = document.activeElement;
+    if (a && root.contains(a) && a.tagName === 'INPUT') a.blur(); // memicu change -> commit kolom yang lagi diketik
+    const p = spec.split('~'), j = p[0], date = p[1], no = p[2];
+    if (j === 'n') p[3].split('^').forEach((d) => commitNum(date, no, d));
+    else if (j === 'k') commitKun(date, no);
+    else commitPm(date, no);
+    const st = stState(spec);
+    if (st !== 'edit') toast(st === 'hp' ? 'Tersimpan di HP, nanti dikirim pas ada sinyal' : 'Tersimpan ✓', 1800);
+    render();
+  }
+  /** Tombol Enter di keyboard: pindah ke kolom isian berikutnya; di kolom terakhir = selesai & simpan. */
+  function kolomIsian() {
+    return Array.prototype.filter.call(root.querySelectorAll('input[data-num],input[data-kun],input[data-pm]'), (x) => !x.readOnly && x.offsetParent !== null);
+  }
+  function aturEnter() {
+    const L = kolomIsian();
+    L.forEach((x, i) => x.setAttribute('enterkeyhint', i === L.length - 1 ? 'done' : 'next'));
+  }
   /** Kolom angka yang diisi per desa binaan, mis. Jumlah Anggota WAG [nama desa]. */
   function numDesaCard(f, date) {
     const nd = f.numsDesa || [];
@@ -719,7 +770,7 @@
         rows += '<label class="numrow"><span>' + esc(n + ' ' + w) + '</span><input class="inp" inputmode="numeric" placeholder="0" data-num="' + esc(date + '|' + f.name + '|' + w + '|' + k) + '" value="' + esc(vals[k] == null || vals[k] === '' ? '0' : vals[k]) + '" aria-label="' + esc(n + ' ' + w) + '"></label>';
       });
     });
-    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('team', 18) + '</span><span class="grow t14 b">' + esc(nd.length === 1 ? nd[0] : 'Angka per desa') + '</span><span class="t11 muted">Per desa binaan · tersimpan otomatis</span></div><div class="col" style="gap:4px">' + rows + '</div></div>';
+    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('team', 18) + '</span><span class="grow t14 b">' + esc(nd.length === 1 ? nd[0] : 'Angka per desa') + '</span><span class="t11 muted">Per desa binaan</span></div><div class="col" style="gap:4px">' + rows + '</div>' + (wil.length ? barSimpan(stSpec('n', date, f.name, wil)) : '') + '</div>';
   }
   function numCard(f, date, perDesa) {
     if (!f.nums || !f.nums.length) return '';
@@ -738,8 +789,8 @@
       const attrs = 'class="inp" inputmode="' + (f.unit ? 'decimal' : 'numeric') + '" placeholder="0" data-num="' + esc(date + '|' + f.name + '|' + desa + '|' + k) + '" value="' + esc(vals[k] == null || vals[k] === '' ? '0' : vals[k]) + '" aria-label="' + esc(n + (f.unit ? ' dalam ' + f.unit : '')) + '"' + (ro ? ' readonly' : '');
       return four ? '<label class="lbl">' + esc(n) + '<input ' + attrs + ' style="height:40px;font-weight:700;font-size:15px"></label>' : '<label class="numrow"><span>' + esc(n) + '</span><input ' + attrs + '></label>';
     }).join('');
-    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">Angka ' + esc(f.numsSub || f.name) + '</span><span class="t11 muted">' + (f.unit ? esc(f.unit === 'ha' ? 'Hektar' : f.unit) + ' · ' : 'Angka bulat · ') + 'tersimpan otomatis</span></div>' + tabs
-      + '<div class="' + (four ? 'numgrid' : 'col') + '" style="' + (four ? '' : 'gap:4px') + '">' + fields + '</div></div>';
+    return '<div class="g card col" style="gap:8px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.name) + ';display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">Angka ' + esc(f.numsSub || f.name) + '</span><span class="t11 muted">' + (f.unit ? esc(f.unit === 'ha' ? 'Hektar' : f.unit) : 'Angka bulat') + '</span></div>' + tabs
+      + '<div class="' + (four ? 'numgrid' : 'col') + '" style="' + (four ? '' : 'gap:4px') + '">' + fields + '</div>' + barSimpan(stSpec('n', date, f.name, [desa])) + '</div>';
   }
   function folderHead(title, sub, color, tint) {
     return '<div>' + backBtn() + '</div><div class="row"><div class="icbox" style="width:52px;height:52px;border-radius:16px;background:' + tint + ';color:' + color + '">' + ic('folder', 26) + '</div><div class="grow col" style="gap:0"><h1 class="ell">' + esc(title) + '</h1><div class="sub">' + esc(sub) + '</div></div></div>';
@@ -773,7 +824,7 @@
     const wil = (S.me && S.me.wil) || [];
     const total = items(date, f.name);
     let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
-    h += '<div class="sub">Isi tiap kunjungan, terus upload fotonya di kunjungan itu. Tersimpan otomatis.</div>';
+    h += '<div class="sub">Isi tiap kunjungan, terus upload fotonya di kunjungan itu. Enter = pindah kolom, terus pencet Simpan.</div>';
     h += '<datalist id="poktanList">' + daftarPoktan().map((p) => '<option value="' + esc(p) + '">').join('') + '</datalist>';
     nos.forEach(function (n) {
       const k = isi[n] || {};
@@ -786,6 +837,7 @@
         + '<label class="lbl">Poktan<input class="inp" list="poktanList" data-kun="' + key + 'poktan" value="' + esc(k.poktan || '') + '" placeholder="Nama kelompok tani" maxlength="100" autocapitalize="words"></label>'
         + '<div class="dates"><label class="lbl">Desa<select class="inp" data-kun="' + key + 'desa"><option value="">Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
         + '<label class="lbl">Jumlah peserta<input class="inp" inputmode="numeric" data-kun="' + key + 'peserta" value="' + esc(k.peserta != null && k.peserta !== '' ? k.peserta : '0') + '" maxlength="6"></label></div>'
+        + barSimpan(stSpec('k', date, String(n)))
         + '<button class="up" style="min-height:64px" data-act="pickKun" data-arg="' + n + '">' + ic('addimg', 22) + '<span class="t13 b">Upload foto kunjungan ' + n + '</span></button>'
         + (fotos.length ? tiles(fotos, f) : '') + '</div>';
     });
@@ -848,7 +900,7 @@
     const total = items(date, f.name);
     let h = folderHead(f.name, dayLabel(date) + ' · Drive: ' + f.name, fColor(f.name), fTint(f.name));
     if (f.link) h += '<button class="sec" data-act="open" data-arg="' + esc(f.link) + '" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('link', 18) + 'Buka G-form</button>';
-    h += '<div class="sub">Tiap petani satu entri: isi namanya, terus upload screenshot G-form-nya di entri itu. Tersimpan otomatis.</div>';
+    h += '<div class="sub">Tiap petani satu entri: isi namanya, terus upload screenshot G-form-nya di entri itu. Enter = pindah kolom, terus pencet Simpan.</div>';
     h += '<datalist id="poktanList">' + daftarPoktan().map((p) => '<option value="' + esc(p) + '">').join('') + '</datalist>';
     nos.forEach(function (n) {
       const k = isi[n] || {};
@@ -860,6 +912,7 @@
         + '<label class="lbl">Nama petani<input class="inp" data-pm="' + key + 'petani" value="' + esc(k.petani || '') + '" placeholder="mis. Pak Darmin" maxlength="100" autocapitalize="words"></label>'
         + '<label class="lbl">Nama poktan<input class="inp" list="poktanList" data-pm="' + key + 'poktan" value="' + esc(k.poktan || '') + '" placeholder="Nama kelompok tani" maxlength="100" autocapitalize="words"></label>'
         + '<label class="lbl">Desa<select class="inp" data-pm="' + key + 'desa"><option value="">Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
+        + barSimpan(stSpec('p', date, String(n)))
         + '<button class="up" style="min-height:64px" data-act="pickPm" data-arg="' + n + '">' + ic('addimg', 22) + '<span class="t13 b">Upload screenshot petani ' + n + '</span></button>'
         + (ss.length ? tiles(ss, f) : '') + '</div>';
     });
@@ -1025,9 +1078,9 @@
     const a = new Date(d.getFullYear(), d.getMonth() - 1, 1), b = new Date(d.getFullYear(), d.getMonth(), 0);
     return [ymd(a), ymd(b)];
   }
-  function bukaRekap(scope) {
+  function bukaRekap(scope, bpp) {
     const p = rkPeriode('7');
-    S.rk = { scope: scope, from: p[0], to: p[1], quick: '7', data: null, busy: false, err: '', saved: null, saving: false };
+    S.rk = { scope: scope, bpp: bpp || '', from: p[0], to: p[1], quick: '7', data: null, busy: false, err: '', saved: null, saving: false };
     go('rekap');
     muatRekap();
   }
@@ -1038,6 +1091,7 @@
     if (R.from > R.to) { R.err = 'Tanggal Dari harus sebelum Sampai'; return render(); }
     R.busy = true; R.err = ''; R.data = null; R.saved = null; render();
     const minta = { from: R.from, to: R.to, scope: R.scope };
+    if (R.bpp) minta.bpp = R.bpp;
     api('rekap', minta).then(function (r) {
       if (S.rk !== R) return;
       R.busy = false; R.data = r; render();
@@ -1066,8 +1120,10 @@
   }
   function vRekap() {
     const R = S.rk || { scope: 'saya' };
-    const bpp = R.scope === 'bpp';
-    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>' + (bpp ? 'Rekap BPP' : 'Rekap angka') + '</h1><div class="sub">' + (bpp ? 'Angka, kunjungan, dan PMAAS semua anggota BPP ' + esc((S.me && S.me.bpp) || '') : 'Angka, kunjungan, dan PMAAS yang kamu isi') + '. Tanggal yang nggak diisi dihitung 0.</div></div>';
+    const kab = R.scope === 'semua';
+    const bpp = R.scope === 'bpp' || kab;
+    const namaBpp = R.bpp || (S.me && S.me.bpp) || '';
+    let h = '<div>' + backBtn() + '</div><div class="col" style="gap:2px"><h1>' + (kab ? 'Rekap kabupaten' : bpp ? 'Rekap BPP' : 'Rekap angka') + '</h1><div class="sub">' + (kab ? 'Angka, kunjungan, dan PMAAS semua penyuluh se-kabupaten' : bpp ? 'Angka, kunjungan, dan PMAAS semua anggota BPP ' + esc(namaBpp) : 'Angka, kunjungan, dan PMAAS yang kamu isi') + '. Tanggal yang nggak diisi dihitung 0.</div></div>';
     h += '<div class="g card col" style="gap:10px"><div class="chips" role="group" aria-label="Pilihan cepat">'
       + [['7', '7 hari terakhir'], ['ini', 'Bulan ini'], ['lalu', 'Bulan lalu']].map((q) => '<button data-act="rkQuick" data-arg="' + q[0] + '" class="' + (R.quick === q[0] ? 'on' : '') + '" aria-pressed="' + (R.quick === q[0]) + '">' + q[1] + '</button>').join('') + '</div>'
       + '<div class="dates"><label class="lbl">Dari<input class="inp" type="date" data-bind="rk.from" value="' + esc(R.from || '') + '" max="' + today() + '"></label><label class="lbl">Sampai<input class="inp" type="date" data-bind="rk.to" value="' + esc(R.to || '') + '" max="' + today() + '"></label></div>'
@@ -1076,7 +1132,7 @@
     if (R.busy) h += '<div class="msg">Lagi ngambil angka dari Sheet…</div>';
     if (R.data) {
       const sum = window.REKAP.summary(R.data);
-      if (bpp) h += '<div class="t12 muted">' + R.data.anggota.length + ' anggota · ' + esc(dmy(R.data.from)) + ' s.d. ' + esc(dmy(R.data.to)) + '</div>';
+      if (bpp) h += '<div class="t12 muted">' + R.data.anggota.length + (kab ? ' penyuluh' : ' anggota') + ' · ' + esc(dmy(R.data.from)) + ' s.d. ' + esc(dmy(R.data.to)) + '</div>';
       sum.forEach(function (f) {
         h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(f.form) + ';display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">Angka ' + esc(f.title) + '</span><span class="t11 muted">' + f.hari + ' dari ' + f.totalHari + ' hari terisi</span></div>'
           + '<div class="bar" aria-hidden="true"><i style="width:' + Math.round((f.hari / Math.max(1, f.totalHari)) * 100) + '%"></i></div><div class="sgrid">'
@@ -1093,7 +1149,7 @@
       if (!sum.length && !ks && !pms) h += '<div class="msg">Belum ada data buat direkap</div>';
       h += '<button class="pri" data-act="rkSave" ' + (R.saving ? 'disabled' : '') + '>' + (R.saving ? '<span class="spin"></span>' : ic('dl', 18) + 'Unduh Excel') + '</button>';
       if (R.saved) h += '<div class="g card row" style="padding:10px 12px"><span style="color:var(--accent);display:flex">' + ic('check', 18) + '</span><div class="grow col" style="gap:0"><div class="t13 sb ell">' + esc(R.saved.name) + '</div><div class="t11 muted">Tersimpan di ' + esc(R.saved.folder || 'Download') + '</div></div>' + (R.saved.uri ? '<button class="btnBuka" data-act="rkOpen">Buka</button>' : '') + '</div>';
-      h += '<div class="t11 muted">Isi file: ' + (bpp ? 'lembar LTT per tanggal, anggota, dan desa; lembar KCD per tanggal, anggota, dan desa (anggota WAG tiap desa); lembar Kunjungan per kunjungan; lembar PMAAS per petani; plus total per anggota dan total BPP.' : 'lembar LTT per tanggal dan desa binaan, plus total per desa; lembar KCD per tanggal, dengan kolom anggota WAG tiap desa binaan; lembar Kunjungan berisi judul, poktan, desa, peserta, dan jumlah foto; lembar PMAAS berisi nama petani, poktan, desa, dan jumlah screenshot.') + ' Bisa dibuka di Excel, Google Sheets, atau WPS.</div>';
+      h += '<div class="t11 muted">Isi file: ' + (kab ? 'sama kayak rekap BPP, tapi semua penyuluh se-kabupaten dan ada kolom BPP-nya;' : '') + (bpp ? ' lembar LTT per tanggal, anggota, dan desa; lembar KCD per tanggal, anggota, dan desa (anggota WAG tiap desa); lembar Kunjungan per kunjungan; lembar PMAAS per petani; plus total per anggota dan total BPP.' : 'lembar LTT per tanggal dan desa binaan, plus total per desa; lembar KCD per tanggal, dengan kolom anggota WAG tiap desa binaan; lembar Kunjungan berisi judul, poktan, desa, peserta, dan jumlah foto; lembar PMAAS berisi nama petani, poktan, desa, dan jumlah screenshot.') + ' Bisa dibuka di Excel, Google Sheets, atau WPS.</div>';
     }
     return art(bpp ? 'terraces' : 'terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
   }
@@ -1114,10 +1170,57 @@
       P.busy = false; P.data = r; render();
     }, function (e) { P.busy = false; P.err = e.net && !e.server ? 'Pantau butuh internet' : e.message; render(); });
   }
+  /* ---------- Pantau se-kabupaten (Super Admin) ---------- */
+  function ptRow(m, pakaiBpp) {
+    return '<button class="mrow g" data-act="ptOpen" data-arg="' + esc(m.username) + '">' + avHtml(m, 's40') + '<div class="grow col" style="gap:1px"><div class="t14 b ell">' + esc(m.nama) + (m.admin ? ' <span class="t11 muted">(Admin)</span>' : '') + '</div><div class="t12 muted">' + (pakaiBpp ? 'BPP ' + esc(m.bpp || '-') + ' · ' : '') + 'Laporan ' + m.done + '/' + m.total + ' · Eviden ' + m.ev + '/' + m.evMax + '</div></div>' + stChip(m) + '</button>';
+  }
+  function ptHasil(D) {
+    const q = String(S.pt.q || '').trim().toLowerCase();
+    if (q) {
+      const cocok = D.list.filter((m) => String(m.nama).toLowerCase().indexOf(q) >= 0 || String(m.nip).replace(/\D/g, '').indexOf(q.replace(/\D/g, '') || '§') >= 0 || String(m.username).toLowerCase() === q);
+      return '<div class="t12 muted">' + cocok.length + ' penyuluh cocok dengan "' + esc(S.pt.q.trim()) + '"</div>' + cocok.slice(0, 60).map((m) => ptRow(m, true)).join('') + (cocok.length > 60 ? '<div class="t11 muted">Ketik lebih lengkap biar hasilnya lebih sedikit</div>' : '');
+    }
+    return '<div class="t12 muted">Per BPP · yang paling banyak belum beres di atas</div>' + D.bpps.map(function (b) {
+      const pct = b.total ? Math.round((b.beres / b.total) * 100) : 0;
+      const chip = b.belum ? '<span class="chip" style="background:' + (b.beres ? 'var(--warn-t);color:var(--warn)' : 'var(--pink-t);color:var(--pink)') + '">' + b.belum + ' belum</span>' : '<span class="chip" style="background:var(--chip);color:var(--accent)">Beres</span>';
+      return '<button class="folder g" data-act="ptBpp" data-arg="' + esc(b.bpp) + '"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('folder', 22) + '</div><div class="grow col" style="gap:4px"><div class="t15 b ell">BPP ' + esc(b.bpp) + '</div><div class="bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div><div class="t12 muted">' + b.beres + ' dari ' + b.total + ' beres</div></div>' + chip + '</button>';
+    }).join('');
+  }
+  function hariRow(P) {
+    return '<div class="days g">' + [6, 5, 4, 3, 2, 1, 0].map(function (i) { const d = addDays(today(), -i), dd = parseD(d), on = P.dayOff === i; return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + esc(longDate(d)) + '" data-act="ptDay" data-arg="' + i + '"><small>' + HR[dd.getDay()] + '</small><b>' + dd.getDate() + '</b></button>'; }).join('') + '</div>';
+  }
+  function vPantauKab(P, D, date) {
+    let h;
+    if (P.bpp) {
+      const L = D ? D.list.filter((m) => (m.bpp || '(Tanpa BPP)') === P.bpp) : [];
+      const beres = L.filter((m) => m.status === 'beres').length;
+      const pct = L.length ? Math.round((beres / L.length) * 100) : 0;
+      h = '<div class="row"><button class="back g" data-act="ptBpp" data-arg="" aria-label="Kembali ke semua BPP">' + ic('back', 20) + '</button><div class="grow col" style="gap:0"><h1 class="ell">BPP ' + esc(P.bpp) + '</h1><div class="sub">Dari Pantau kabupaten</div></div></div>' + hariRow(P);
+      if (D) {
+        const adm = L.find((m) => m.admin);
+        h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + beres + ' dari ' + L.length + ' anggota beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (adm ? ' · admin BPP: ' + esc(adm.nama) : '') + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
+        h += '<button class="sec" data-act="rekapBppIni" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('sheet', 18) + 'Rekap Excel BPP ini</button>';
+        h += L.map((m) => ptRow(m, false)).join('') || '<div class="msg">Belum ada anggota di BPP ini</div>';
+      }
+    } else {
+      h = '<div class="row" style="justify-content:space-between"><div class="col" style="gap:2px"><h1>Pantau</h1><div class="sub">Se-kabupaten' + (D ? ' · ' + D.bpps.length + ' BPP' : '') + ' · cuma bisa lihat</div></div><button class="btnBuka" data-act="rekapSemua" style="display:flex;align-items:center;gap:6px">' + ic('sheet', 16) + 'Rekap semua</button></div>' + hariRow(P);
+      if (D) {
+        const pct = D.total ? Math.round((D.beres / D.total) * 100) : 0;
+        const bppKurang = D.bpps.filter((b) => b.belum).length;
+        h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + D.beres + ' dari ' + D.total + ' penyuluh beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (D.total - D.beres ? ' · ' + (D.total - D.beres) + ' belum lengkap di ' + bppKurang + ' BPP' : '') + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
+        h += '<label class="cari g">' + ic('search', 18) + '<input type="search" data-cari="1" value="' + esc(P.q || '') + '" placeholder="Cari nama penyuluh atau NIP…" aria-label="Cari nama penyuluh atau NIP" enterkeyhint="search"></label>';
+        h += '<div class="col" id="ptHasil" style="gap:10px">' + ptHasil(D) + '</div>';
+      }
+    }
+    if (!D && P.busy) h += '<div class="msg">Lagi ngambil data se-kabupaten…</div>';
+    if (P.err) h += '<div class="g card col" style="gap:8px"><div class="err">' + esc(P.err) + '</div><button class="sec" data-act="ptLoad">Coba lagi</button></div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
   function vPantau() {
     const P = S.pt;
     const date = addDays(today(), -P.dayOff);
     const D = P.data && P.data.date === date ? P.data : null;
+    if (isSuper()) return vPantauKab(P, D && D.super ? D : null, date);
     let h = '<div class="row" style="justify-content:space-between"><div class="col" style="gap:2px"><h1>Pantau</h1><div class="sub">BPP ' + esc((S.me && S.me.bpp) || '') + ' · cuma bisa lihat</div></div><button class="btnBuka" data-act="rekapBpp" style="display:flex;align-items:center;gap:6px">' + ic('sheet', 16) + 'Rekap BPP</button></div>';
     h += '<div class="days g">' + [6, 5, 4, 3, 2, 1, 0].map(function (i) { const d = addDays(today(), -i), dd = parseD(d), on = P.dayOff === i; return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + esc(longDate(d)) + '" data-act="ptDay" data-arg="' + i + '"><small>' + HR[dd.getDay()] + '</small><b>' + dd.getDate() + '</b></button>'; }).join('') + '</div>';
     if (D) {
@@ -1399,7 +1502,39 @@
   /* ================= Render ================= */
   const root = document.getElementById('app');
   let lastView = null;
+  /* ---------- Jangan ganti layar pas lagi diketuk / lagi ngetik ----------
+     render() bikin ulang seluruh layar. Kalau itu kejadian pas jari lagi ngetuk kolom/centang,
+     ketukannya nyasar ke elemen lama (fokus hilang, ketikan kebuang). Jadi render dari "latar"
+     (sinkron, toast, thumbnail) ditunda sampai jari lepas & kolom isian ditinggal. */
+  let jariTurun = false, jariT = null, tundaRender = false, paksaRender = false, pulihFokus = false, pindahKolom = false;
+  function lagiNgetik() {
+    const a = document.activeElement;
+    return !!(a && a.tagName === 'INPUT' && root.contains(a) && a.dataset && (a.dataset.num || a.dataset.kun || a.dataset.pm));
+  }
+  function lepasJari() {
+    clearTimeout(jariT); jariTurun = false;
+    if (tundaRender && !lagiNgetik()) render();
+  }
+  function patchTunda() {
+    // Layar nggak diganti, tapi tanda simpan & toast tetap diperbarui di tempat
+    root.querySelectorAll('[data-st]').forEach(function (el) { el.innerHTML = stHtml(el.dataset.st); });
+    const app = root.querySelector('.app');
+    let t = root.querySelector('.toast');
+    if (S.toast) { if (!t && app) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); app.appendChild(t); } if (t) t.textContent = S.toast; } else if (t) t.remove();
+  }
+  root.addEventListener('pointerdown', function () { jariTurun = true; clearTimeout(jariT); jariT = setTimeout(lepasJari, 2500); }, true);
+  root.addEventListener('pointerup', function () { clearTimeout(jariT); jariT = setTimeout(lepasJari, 450); }, true);
+  root.addEventListener('pointercancel', function () { setTimeout(lepasJari, 0); }, true);
+  root.addEventListener('click', function () { setTimeout(lepasJari, 0); }, true);
+  root.addEventListener('focusout', function () { setTimeout(function () { if (tundaRender && !jariTurun && !lagiNgetik()) render(); }, 0); });
   function render(resetScroll) {
+    if (isSuper() && S.token && ['today', 'eviden', 'evform', 'evsub', 'evlcs', 'history', 'histday', 'share'].indexOf(S.view) >= 0) {
+      // Super Admin cuma mantau: layar laporan pribadi diganti Pantau se-kabupaten
+      S.view = 'pantau'; S.hist = [];
+      if (!S.pt.busy && !(S.pt.data && S.pt.data.super)) setTimeout(muatPantau, 0);
+    }
+    if (!paksaRender && lastView === S.view && S.view !== 'boot' && (jariTurun || pindahKolom || lagiNgetik())) { tundaRender = true; patchTunda(); return; }
+    tundaRender = false;
     const V = { boot: () => art('dawn', 'bgfull'), landing: vLanding, login: vLogin, mustchange: vMustChange, today: vToday, history: vHistory, histday: vHistDay, eviden: vEviden, evform: vEvForm, evsub: vEvSub, evlcs: vEvLcs, profile: vProfile, editprof: vEditProf, chpass: vChPass, storage: vStorage, share: vShare, rekap: vRekap, pantau: vPantau, pantaudet: vPantauDet, zips: vZips };
     const sc = root.querySelector('.scroll');
     const top = sc && !resetScroll && lastView === S.view ? sc.scrollTop : 0;
@@ -1414,8 +1549,9 @@
     if (S.viewer) pasangZoom();
     if (focusKey) {
       const el = root.querySelector('[data-bind="' + focusKey + '"],[data-num="' + focusKey + '"],[data-kun="' + focusKey + '"],[data-pm="' + focusKey + '"]');
-      if (el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* select */ } }
+      if (el) { pulihFokus = true; el.focus(); pulihFokus = false; if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* select */ } }
     }
+    aturEnter();
   }
 
   /* ================= Events ================= */
@@ -1429,6 +1565,7 @@
     pwForced: () => doChangePw(true),
     pwSave: () => doChangePw(false),
     check: (n) => toggleCheck(n),
+    simpanIsi: simpanIsi,
     open: (u) => { try { N.open(u); } catch (e) { window.open(u, '_blank'); } },
     history: () => { go('history'); muatRiwayat(false); },
     hmRetry: () => muatRiwayat(true),
@@ -1533,6 +1670,9 @@
     // rekap
     rekapSaya: () => bukaRekap('saya'),
     rekapBpp: () => bukaRekap('bpp'),
+    rekapSemua: () => bukaRekap('semua'),
+    rekapBppIni: () => bukaRekap('bpp', S.pt.bpp),
+    ptBpp: (b) => { S.pt.bpp = b || ''; render(true); },
     rkQuick: (k) => { const p = rkPeriode(k); S.rk.from = p[0]; S.rk.to = p[1]; S.rk.quick = k; muatRekap(); },
     rkLoad: () => { S.rk.quick = ''; muatRekap(); },
     rkSave: simpanRekap,
@@ -1578,7 +1718,7 @@
     if (!el || el.disabled) return;
     e.preventDefault();
     const fn = ACT[el.dataset.act];
-    if (fn) fn(el.dataset.arg, el);
+    if (fn) { paksaRender = true; try { fn(el.dataset.arg, el); } finally { paksaRender = false; } }
   });
   root.addEventListener('submit', function (e) {
     e.preventDefault();
@@ -1586,6 +1726,13 @@
   });
   root.addEventListener('input', function (e) {
     const el = e.target;
+    el._diketik = true; el._pilih = false; // udah mulai ngetik: jangan diblok-semua lagi
+    if (el.dataset.cari) {
+      S.pt.q = el.value;
+      const box = root.querySelector('#ptHasil');
+      if (box && S.pt.data && S.pt.data.super) box.innerHTML = ptHasil(S.pt.data);
+      return;
+    }
     if (el.dataset.bind) {
       const p = el.dataset.bind.split('.');
       const obj = p[0] === 'login' ? S.login : p[0] === 'pw' ? S.pw : p[0] === 'pf' ? S.pf : p[0] === 'rk' ? S.rk : null;
@@ -1601,13 +1748,23 @@
       const p = el.dataset.pm.split('|');
       editPm(p[0], p[1], p[2], el.value);
     }
+    if (el.dataset.num || el.dataset.kun || el.dataset.pm) { const c = el.closest('.card'); const t = c && c.querySelector('[data-st]'); if (t) t.innerHTML = stHtml(t.dataset.st); }
+  });
+  root.addEventListener('keydown', function (e) {
+    const el = e.target;
+    if (e.key !== 'Enter' || el.tagName !== 'INPUT' || !el.dataset || !(el.dataset.num || el.dataset.kun || el.dataset.pm)) return;
+    e.preventDefault();
+    const L = kolomIsian(), nx = L[L.indexOf(el) + 1];
+    if (nx) { pindahKolom = true; try { nx.focus(); } finally { pindahKolom = false; } if (!nx.dataset.num && !/\|peserta$/.test(nx.dataset.kun || '')) try { const L2 = nx.value.length; nx.setSelectionRange(L2, L2); } catch (x) { /* */ } try { nx.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) { /* */ } }
+    else el.blur();
   });
   // Kolom angka isinya 0: pas diketuk, 0-nya hilang biar tinggal ketik. Kalau dibiarkan kosong, nanti tersimpan 0 lagi.
   root.addEventListener('focusin', function (e) {
     const el = e.target;
-    if (!el.dataset || !(el.dataset.num || (el.dataset.kun && /\|peserta$/.test(el.dataset.kun))) || el.readOnly) return;
+    if (pulihFokus || !el.dataset || !(el.dataset.num || (el.dataset.kun && /\|peserta$/.test(el.dataset.kun))) || el.readOnly) return;
+    el._diketik = false;
     if (el.value === '0') el.value = '';
-    else { el._pilih = true; setTimeout(function () { try { el.select(); } catch (x) { /* */ } }, 0); }
+    else { el._pilih = true; setTimeout(function () { if (!el._diketik) try { el.select(); } catch (x) { /* */ } }, 0); }
   });
   root.addEventListener('click', function (e) {
     const el = e.target;
