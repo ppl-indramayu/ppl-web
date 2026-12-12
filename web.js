@@ -4,7 +4,7 @@
   if (window.PPLNative) return;
 
   const API_URL = window.PPL_API || 'https://script.google.com/macros/s/AKfycbwXtCrcNgGfbIeBz05clgwzae67tAiolq3KIpuMhCljKn-4JBYOivvxl5a9of7YgUVH/exec';
-  const VERSI = '1.4.3-web';
+  const VERSI = '1.5.0-web';
   const MAX_SIDE = 1280, Q_FOTO = 0.72, Q_SS = 0.65, THUMB = 320;
 
   const enc = new TextEncoder();

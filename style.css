@@ -23,6 +23,7 @@ button{cursor:pointer}
 .screen{position:absolute;inset:0;display:flex;flex-direction:column}
 .scroll{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:32px 20px 120px;display:flex;flex-direction:column;gap:16px;position:relative;z-index:1}
 .scroll.nonav{padding-bottom:32px}
+.scroll>*{flex-shrink:0}
 h1{margin:0;font-size:24px;line-height:32px;font-weight:700}
 .sub{font-size:12px;line-height:16px;color:var(--muted)}
 .muted{color:var(--muted)}
@@ -257,3 +258,11 @@ button.tile.tbtn{display:block;width:100%;padding:0;font:inherit;cursor:pointer}
 .seg{display:flex;background:var(--chip);border-radius:12px;padding:3px;gap:2px;flex-shrink:0}
 .seg button{border:0;background:transparent;min-width:56px;min-height:34px;font-size:12px;font-weight:700;border-radius:9px;color:var(--muted)}
 .seg button.on{background:var(--accent);color:var(--ink)}
+/* LTT 1.5 */
+.mtpill{display:flex;align-items:center;gap:8px;border:0;border-radius:16px;padding:12px 14px;background:var(--accent);color:var(--ink);font:inherit;font-size:14px;width:100%;min-height:48px}
+.mtpill b{flex:1;text-align:left}.mtpill span{font-size:12px;font-weight:700;opacity:.85;text-decoration:underline}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.cal .dh{font-size:11px;color:var(--muted);font-weight:700}
+.cal .dc{border:0;background:transparent;font:inherit;font-size:13px;font-weight:700;padding:8px 0;min-height:36px;border-radius:10px;color:var(--text)}
+.cal .dc.isi{background:var(--chip);color:var(--accent)}.cal .dc.kc{background:var(--warn-t);color:var(--warn)}.cal .dc.pil{background:var(--accent);color:var(--ink)}.cal .dc.off{opacity:.3}
+.lg{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);font-weight:600}.lg i{width:12px;height:12px;border-radius:4px;display:inline-block}.lg i.isi{background:var(--chip)}.lg i.kc{background:var(--warn-t)}

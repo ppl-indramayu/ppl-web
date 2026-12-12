@@ -330,6 +330,100 @@
     return { name: 'PMAAS', rows: rows, widths: widths, freeze: 5 };
   }
 
+  /* ---------- LTT per musim tanam ---------- */
+  const ASAL = { harian: 'Isian harian', lampau: 'Isi tanggal lampau', awal: 'Data sebelum PPL' };
+  const n3 = () => ({ olah: 0, tanam: 0, panen: 0 });
+  const t3 = (t, r) => { t.olah += Number(r.olah) || 0; t.tanam += Number(r.tanam) || 0; t.panen += Number(r.panen) || 0; return t; };
+  const bul = (n) => Math.round(n * 1000) / 1000;
+  /** Lembar LTT: satu baris per isian di periode rekap. */
+  function sheetLtt(data, info) {
+    const all = data.ltt || [];
+    if (!all.length) return null;
+    const bpp = data.scope === 'bpp';
+    const nama = {};
+    data.anggota.forEach((a) => { nama[low(a.username)] = a; });
+    const L = all.filter((r) => r.date >= data.from && r.date <= data.to);
+    L.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : String((nama[low(a.user)] || {}).nama || '').localeCompare(String((nama[low(b.user)] || {}).nama || '')) || String(a.desa).localeCompare(String(b.desa))));
+    const rows = [];
+    rows.push([{ v: 'Rekap LTT (Luas Tambah Tanam)' + (bpp ? lblBpp(data) : ''), s: 6 }]);
+    rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
+    rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to) + ' · total per musim tanam ada di lembar MT', s: 7 }]);
+    rows.push([]);
+    const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(['Musim tanam', 'Desa', 'Jenis LTT', 'Metode', 'Olah lahan (ha)', 'Tanam (ha)', 'Panen (ha)', 'Asal angka']);
+    rows.push(head.map(H));
+    L.forEach(function (r) {
+      const ag = nama[low(r.user)] || {};
+      rows.push([dmy(r.date)].concat(bpp ? isiNama(data, ag, r.user) : []).concat([r.mt, r.desa || '-', r.jenis || '-', r.metode || '-', Number(r.olah) || 0, Number(r.tanam) || 0, Number(r.panen) || 0, r.sumber === 'awal' ? 'Data sebelum PPL (total s.d. ' + dmy(r.sampai || r.date) + ')' : ASAL[r.sumber] || r.sumber]));
+    });
+    if (!L.length) rows.push([{ v: 'Belum ada isian LTT di periode ini', s: 7 }]);
+    rows.push([]);
+    const lead = head.length - 4;
+    const isi = function (lbl, list) {
+      const t = list.reduce(t3, n3()), r = [T(lbl)];
+      for (let i = 1; i < lead; i++) r.push(T(i === lead - 1 ? list.length + ' isian' : ''));
+      r.push(TN(bul(t.olah)), TN(bul(t.tanam)), TN(bul(t.panen)), T(''));
+      rows.push(r);
+    };
+    if (bpp) {
+      data.anggota.forEach(function (ag) { isi('Total ' + ag.nama, L.filter((k) => low(k.user) === low(ag.username))); });
+      isi(data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP', L);
+    } else isi('TOTAL', L);
+    const widths = [13].concat(bpp ? lebarNama(data) : []).concat([17, 18, 20, 11, 14, 12, 12, 34]);
+    return { name: 'LTT', rows: rows, widths: widths, freeze: 5 };
+  }
+  /** Satu lembar per musim tanam: TOTAL SEMUA, lalu per jenis × metode, per metode, per desa (dan per penyuluh / BPP). */
+  function sheetsMt(data, info) {
+    const all = data.ltt || [];
+    const mts = [];
+    all.forEach((r) => { if (mts.indexOf(r.mt) < 0) mts.push(r.mt); });
+    const bpp = data.scope === 'bpp';
+    const nama = {};
+    data.anggota.forEach((a) => { nama[low(a.username)] = a; });
+    return mts.map(function (mt) {
+      const L = all.filter((r) => r.mt === mt);
+      const rows = [];
+      rows.push([{ v: 'LTT ' + mt + (bpp ? lblBpp(data) : ''), s: 6 }]);
+      rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
+      const sp = L.filter((r) => r.sumber === 'awal').map((r) => r.sampai || r.date).sort();
+      const tg = L.filter((r) => r.sumber !== 'awal').map((r) => r.date).sort();
+      rows.push([{ v: 'Seluruh isian di musim ini' + (tg.length ? ' · isian per tanggal ' + dmy(tg[0]) + ' s.d. ' + dmy(tg[tg.length - 1]) : '') + (sp.length ? ' · termasuk data sebelum PPL' : ''), s: 7 }]);
+      rows.push([]);
+      const tabel = function (judul, kolom, kunci, urut) {
+        rows.push([{ v: judul, s: 6 }]);
+        rows.push(kolom.concat(['Olah lahan (ha)', 'Tanam (ha)', 'Panen (ha)', 'Jumlah isian']).map(H));
+        const G = {}, K = [];
+        L.forEach(function (r) { const k = kunci(r); const id = k.join('\u0001'); if (!G[id]) { G[id] = { k: k, t: n3(), n: 0 }; K.push(id); } t3(G[id].t, r); G[id].n++; });
+        if (urut) K.sort((a, b) => urut(G[a].k, G[b].k));
+        K.forEach((id) => { const g = G[id]; rows.push(g.k.concat([bul(g.t.olah), bul(g.t.tanam), bul(g.t.panen), g.n])); });
+        const t = L.reduce(t3, n3());
+        const r = [T('Total')]; for (let i = 1; i < kolom.length; i++) r.push(T(''));
+        rows.push(r.concat([TN(bul(t.olah)), TN(bul(t.tanam)), TN(bul(t.panen)), TN(L.length)]));
+        rows.push([]);
+      };
+      const t = L.reduce(t3, n3());
+      rows.push([{ v: 'TOTAL SEMUA', s: 6 }]);
+      rows.push(['', 'Olah lahan (ha)', 'Tanam (ha)', 'Panen (ha)', 'Jumlah isian'].map(H));
+      rows.push([T('Semua jenis, metode & desa'), TN(bul(t.olah)), TN(bul(t.tanam)), TN(bul(t.panen)), TN(L.length)]);
+      rows.push([]);
+      const ab = (a, b) => String(a).localeCompare(String(b));
+      tabel('Per jenis LTT × metode', ['Jenis LTT', 'Metode'], (r) => [r.jenis || '-', r.metode || '-'], (a, b) => ab(a[0], b[0]) || ab(a[1], b[1]));
+      tabel('Per metode', ['Metode'], (r) => [r.metode || '-'], (a, b) => ab(a[0], b[0]));
+      if (data.kab) tabel('Per BPP', ['BPP'], (r) => [(nama[low(r.user)] || {}).bpp || '-'], (a, b) => ab(a[0], b[0]));
+      if (bpp) tabel('Per penyuluh', ['Nama', 'NIP'], (r) => { const ag = nama[low(r.user)] || {}; return [ag.nama || r.user, ag.nip || '']; }, (a, b) => ab(a[0], b[0]));
+      tabel('Per desa', data.kab ? ['BPP', 'Desa'] : ['Desa'], (r) => (data.kab ? [(nama[low(r.user)] || {}).bpp || '-', r.desa || '-'] : [r.desa || '-']), (a, b) => ab(a[0], b[0]) || ab(a[1] || '', b[1] || ''));
+      tabel('Asal angka', ['Asal'], (r) => [r.sumber === 'awal' ? ASAL.awal : ASAL[r.sumber] || r.sumber], null);
+      return { name: mt.replace(/\//g, '-').slice(0, 31), rows: rows, widths: [28, 22, 14, 12, 12, 12], freeze: 0 };
+    });
+  }
+  function lttSummary(data) {
+    const all = data.ltt || [];
+    if (!all.length) return null;
+    const L = all.filter((r) => r.date >= data.from && r.date <= data.to);
+    const mts = [];
+    all.forEach((r) => { if (mts.indexOf(r.mt) < 0) mts.push(r.mt); });
+    return { isian: L.length, periode: L.reduce(t3, n3()), mt: mts.map((m) => ({ mt: m, t: all.filter((r) => r.mt === m).reduce(t3, n3()) })) };
+  }
+
   function fileName(data, info) {
     const per = dmy(data.from) + ' sd ' + dmy(data.to);
     const bersih = (s) => String(s || '').replace(/[^0-9A-Za-z \-_.]/g, '').trim();
@@ -342,8 +436,11 @@
     if (k) list.push(k);
     const pm = sheetPmaas(data, info);
     if (pm) list.push(pm);
+    const lt = sheetLtt(data, info);
+    if (lt) list.push(lt);
+    sheetsMt(data, info).forEach((x) => list.push(x));
     return list;
   }
 
-  window.REKAP = { summary: summary, sheets: semuaSheet, fileName: fileName, tanggal: tanggal, kunjunganSummary: kunjunganSummary, pmaasSummary: pmaasSummary };
+  window.REKAP = { summary: summary, sheets: semuaSheet, fileName: fileName, tanggal: tanggal, kunjunganSummary: kunjunganSummary, pmaasSummary: pmaasSummary, lttSummary: lttSummary };
 })();

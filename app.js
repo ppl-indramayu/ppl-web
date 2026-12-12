@@ -70,6 +70,7 @@
     shared: null, shForm: null, shSub: '', shKind: '', shDay: 0, histDate: null, numEdit: {}, syncing: false,
     dark: load('dark', false), order: load('order', []), zips: load('zips', []), reorder: false,
     rk: null, pt: { dayOff: 0, data: null, busy: false, err: '', bpp: '', q: '' }, kunEdit: {}, kunTambah: {}, pmEdit: {}, pmTambah: {}, pmBuka: {}, hm: null, hthumbs: {}, lcsN: load('lcsn', {}), suara: load('suara', true), pd: null, dl: {}, avTmp: null, updLater: false,
+    ltt: load('ltt', null), ltEdit: {}, ltBuka: null, ltRBuka: {}, ltRTab: 'jenis', ltA: null, ltTgl: null, ltCal: null, mtPil: null, ltDobel: null, ltKonflik: null,
   };
   // Yang tadinya "Mengirim" waktu app ditutup, balik jadi antre
   S.queue.forEach(function (x) { if (x.status === 'kirim') x.status = 'antre'; });
@@ -266,7 +267,8 @@
     if (S.view === 'mustchange') { S.dialog = 'exit'; return render(); }
     if (S.view === 'today') { S.dialog = 'exit'; return render(); }
     if (S.view === 'share') { S.shared = null; }
-    if (S.view === 'pantau' && S.pt.bpp) { S.pt.bpp = ''; return render(true); }
+    if (S.view === 'pantaultt' && S.ptl && S.ptl.kab) { S.ptl.kab = false; muatPtl(''); return; }
+    if (S.view === 'pantau' && S.pt.bpp) { S.pt.bpp = ''; render(true); if (!(S.ptl && S.ptl.bpp === '' && S.ptl.data)) muatPtl(''); return; }
     if (S.view === 'pantau' && isSuper()) { if (WEB) return true; S.dialog = 'exit'; return render(); }
     if (S.hist.length) { S.view = S.hist.pop(); return render(true); }
     if (TABS.indexOf(S.view) >= 0) return go('today');
@@ -286,8 +288,14 @@
   function persist() { save('data', S.data); save('queue', S.queue); save('ops', S.ops); }
   /** Terima paket profil + form + data dari server (dipakai login dan saat app dibuka). */
   function terimaBekal(r) {
-    if (r.me) { S.me = r.me; save('me', r.me); }
+    if (r.me) {
+      // Ganti MT yang belum kekirim tetap dipakai
+      const mtAntre = S.ops.filter((o) => o.action === 'setMt').pop();
+      if (mtAntre) r.me.mt = mtAntre.mt;
+      S.me = r.me; save('me', r.me);
+    }
     if (r.cfg) { S.cfg = r.cfg; save('cfg', r.cfg); }
+    if (r.ltt) terimaLtt(r.ltt);
     if (r.data) { S.data = { checks: r.data.checks, eviden: r.data.eviden, angka: r.data.angka, kunjungan: r.data.kunjungan || [], pmaas: r.data.pmaas || [] }; persist(); }
     if (r.zips) { S.zips = r.zips; save('zips', r.zips); }
   }
@@ -308,6 +316,7 @@
       S.data = { checks: r.checks, eviden: r.eviden, angka: r.angka, kunjungan: r.kunjungan || [], pmaas: r.pmaas || [] };
       persist();
       render();
+      return muatLtt();
     });
   }
   function flush() {
@@ -370,6 +379,7 @@
     S.token = null; LS.removeItem('ppl_token'); try { sessionStorage.removeItem('ppl_token'); } catch (e) { /* */ }
     S.me = null; S.data = { checks: [], eviden: [], angka: [], kunjungan: [], pmaas: [] }; S.queue = []; S.hm = null; S.ops = []; persist(); save('me', null);
     S.zips = []; save('zips', []); S.pt = { dayOff: 0, data: null, busy: false, err: '' }; S.pd = null; S.rk = null;
+    S.ltt = null; save('ltt', null); S.ltEdit = {}; S.ltBuka = null; S.ltA = null; S.ptl = null;
     try { N.reminders(JSON.stringify({ date: today(), forms: [], done: [] })); } catch (e) { /* */ }
     S.hist = []; S.view = 'landing'; S.dialog = null;
     if (msg) S.login.err = msg;
@@ -676,6 +686,10 @@
         const isi = nm.map((n, k) => n + (a.desa && !f.numsPerDesa ? ' ' + a.desa : '') + ': ' + (a.values[k] || 0)).join(' · ');
         if (isi) h += '<div class="t12 muted">' + esc((a.desa && f.numsPerDesa ? a.desa + ' — ' : '') + isi) + '</div>';
       });
+      if (lttCfg() && lttCfg().form === f.name) {
+        const L = lttTgl(d);
+        if (L.length) h += '<div class="t12 muted">LTT ' + esc(mtNow()) + ': ' + L.length + ' isian · ' + esc(teks3(L.reduce(tambah3, nol3()))) + ' ha</div>';
+      }
       if (f.type === 'Foto') (D.kunjungan || []).filter((k) => k.date === d).forEach((k) => { h += '<div class="t12 muted">' + k.no + '. ' + esc(k.judul || '(tanpa judul)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + ' · ' + (k.peserta || 0) + ' peserta</div>'; });
       if (f.type === 'PMAAS') (D.pmaas || []).filter((k) => k.date === d).forEach((k) => { h += '<div class="t12 muted">' + k.no + '. ' + esc(k.petani || '(tanpa nama)') + (k.poktan ? ' · ' + esc(k.poktan) : '') + (k.desa ? ' · ' + esc(k.desa) : '') + '</div>'; });
       if (list.length) h += hTiles(list);
@@ -741,7 +755,11 @@
   function stState(spec) {
     const p = spec.split('~'), j = p[0], date = p[1], a = p[2], ds = p[3].split('^');
     let edit, op;
-    if (j === 'n') {
+    if (j === 'L') return S.ltA && S.ltA.dirty ? 'edit' : 'ok';
+    if (j === 'l') {
+      edit = !!S.ltEdit[a];
+      op = lttAntre(a);
+    } else if (j === 'n') {
       edit = ds.some((d) => S.numEdit[date + '|' + a + '|' + d]);
       op = S.ops.some((o) => o.action === 'angka' && o.date === date && o.form === a && ds.indexOf(o.desa || '') >= 0);
     } else {
@@ -765,7 +783,8 @@
     const a = document.activeElement;
     if (a && root.contains(a) && a.tagName === 'INPUT') a.blur(); // memicu change -> commit kolom yang lagi diketik
     const p = spec.split('~'), j = p[0], date = p[1], no = p[2];
-    if (j === 'n') p[3].split('^').forEach((d) => commitNum(date, no, d));
+    if (j === 'l') { if (commitLtt(no, true) && S.ltBuka === no) S.ltBuka = null; }
+    else if (j === 'n') p[3].split('^').forEach((d) => commitNum(date, no, d));
     else if (j === 'k') commitKun(date, no);
     else commitPm(date, no);
     const st = stState(spec);
@@ -774,7 +793,7 @@
   }
   /** Tombol Enter di keyboard: pindah ke kolom isian berikutnya; di kolom terakhir = selesai & simpan. */
   function kolomIsian() {
-    return Array.prototype.filter.call(root.querySelectorAll('input[data-num],input[data-kun],input[data-pm]'), (x) => !x.readOnly && x.offsetParent !== null);
+    return Array.prototype.filter.call(root.querySelectorAll('input[data-num],input[data-kun],input[data-pm],input[data-lt]'), (x) => !x.readOnly && x.offsetParent !== null);
   }
   function aturEnter() {
     const L = kolomIsian();
@@ -839,7 +858,10 @@
       (L ? L.list : f.subs).forEach(function (s) {
         let prog;
         if (f.type === 'LCS') { const n = LCS_KIND.filter((k) => items(date, f.name, s, k).length).length; prog = n + '/3 Screenshot'; }
-        else { const n = items(date, f.name, s).length; prog = n ? n + ' Screenshot' : 'Belum ada'; }
+        else if (isLttSub(f, s)) {
+          const L = lttTgl(date), n = items(date, f.name, s).length, tt = L.reduce(tambah3, nol3());
+          prog = (L.length ? L.length + ' isian · Tanam ' + fmtAngka(tt.tanam) + ' ha' : 'Belum ada isian') + ' · ' + (n ? n + ' screenshot' : 'belum ada screenshot');
+        } else { const n = items(date, f.name, s).length; prog = n ? n + ' Screenshot' : 'Belum ada'; }
         const wj = f.type === 'Subfolder' && autoCentang(date, f).wajib.indexOf(s) >= 0;
         h += '<button class="folder g" data-act="evSub" data-arg="' + esc(s) + '"><div class="icbox" style="background:' + fTint(f.name) + ';color:' + fColor(f.name) + '">' + ic('folder', 22) + '</div><div class="grow col" style="gap:2px"><div class="row" style="gap:6px"><div class="t15 b">' + esc(s) + '</div>' + (wj ? '<span class="chip" style="background:var(--chip);color:var(--accent)">Wajib</span>' : '') + '</div><div class="t12 muted">' + prog + '</div></div>' + ic('chev', 18) + '</button>';
       });
@@ -1031,7 +1053,424 @@
     if (S.pmTambah[date]) S.pmTambah[date] = Math.max(0, S.pmTambah[date] - 1);
     persist(); flush(); if (!diam) render();
   }
+  /* ================= LTT per musim tanam =================
+     Isian: desa + jenis LTT + metode + olah/tanam/panen (ha). Tersimpan per MT (dipilih penyuluh). */
+  const LTT_F = [['olah', 'Olah lahan'], ['tanam', 'Tambah tanam'], ['panen', 'Panen']];
+  const lttCfg = () => (S.cfg && S.cfg.ltt) || null;
+  const isLttSub = (f, sub) => { const c = lttCfg(); return !!(c && c.form && f && f.name === c.form && sub === c.sub); };
+  const mtNow = () => (S.me && S.me.mt) || (lttCfg() && lttCfg().mtAwal) || 'MT I 2026/2027';
+  const angkaN = (v) => { const n = Number(String(v == null ? '' : v).trim().replace(',', '.')); return isFinite(n) && n > 0 ? n : 0; };
+  const angkaSah = (v) => { const s = String(v == null ? '' : v).trim().replace(',', '.'); return s === '' || (isFinite(Number(s)) && Number(s) >= 0); };
+  const nol3 = () => ({ olah: 0, tanam: 0, panen: 0 });
+  function tambah3(t, r) { t.olah += angkaN(r.olah); t.tanam += angkaN(r.tanam); t.panen += angkaN(r.panen); return t; }
+  const f3 = (t) => fmtAngka(t.olah) + ' · ' + fmtAngka(t.tanam) + ' · ' + fmtAngka(t.panen);
+  const teks3 = (t) => 'Olah ' + fmtAngka(t.olah) + ' · Tanam ' + fmtAngka(t.tanam) + ' · Panen ' + fmtAngka(t.panen);
+  const tot3 = (t) => '<div class="row" style="gap:8px">' + [['Olah lahan', t.olah], ['Tanam', t.tanam], ['Panen', t.panen]].map((x) => '<div class="stat" style="flex:1"><span class="t11 muted b">' + x[0] + '</span><b>' + fmtAngka(x[1]) + '</b><span class="t11 muted">ha</span></div>').join('') + '</div>';
+  function jenisSaya() {
+    const c = lttCfg(), bpp = String((S.me && S.me.bpp) || '').toLowerCase();
+    const L = ((c && c.jenis) || []).filter((j) => !j.bpp || !j.bpp.length || j.bpp.some((b) => String(b).toLowerCase() === bpp)).map((j) => j.nama);
+    return L.length ? L : ['LTT Reguler'];
+  }
+  const metodeL = () => (lttCfg() && lttCfg().metode) || ['Regular', 'PM AAS'];
+  function lttDariOp(o) { return { id: o.id, date: o.date, mt: o.mt, desa: o.desa, jenis: o.jenis, metode: o.metode, olah: angkaN(o.olah), tanam: angkaN(o.tanam), panen: angkaN(o.panen), sumber: o.sumber || 'harian' }; }
+  /** Data dari server + isian yang belum kekirim (masih di antrean). */
+  function terimaLtt(srv) {
+    if (!srv || srv.mt !== mtNow()) return;
+    let rows = (srv.rows || []).slice();
+    S.ops.forEach(function (o) {
+      if (o.action === 'ltt' && o.mt === srv.mt) { rows = rows.filter((r) => r.id !== o.id); rows.push(lttDariOp(o)); }
+      if (o.action === 'hapusLtt') rows = rows.filter((r) => r.id !== o.id);
+    });
+    S.ltt = { mt: srv.mt, rows: rows, sampai: srv.sampai || '' };
+    save('ltt', S.ltt);
+  }
+  const lttRows = () => (S.ltt && S.ltt.mt === mtNow() ? S.ltt.rows : []);
+  const lttSampai = () => (S.ltt && S.ltt.mt === mtNow() ? S.ltt.sampai || '' : '');
+  const lttTgl = (date) => lttRows().filter((r) => r.sumber !== 'awal' && r.date === date);
+  const lttAntre = (id) => S.ops.some((o) => (o.action === 'ltt' || o.action === 'hapusLtt') && o.id === id);
+  function muatLtt() {
+    if (!lttCfg() || !lttCfg().form || !S.token) return Promise.resolve();
+    const mt = mtNow();
+    return api('lttData', { mt: mt }).then(function (r) { if (mtNow() === mt) { terimaLtt(r); render(); } }).catch(function () { /* offline */ });
+  }
+  function lttNilai(id) {
+    if (S.ltEdit[id]) return S.ltEdit[id];
+    const r = lttRows().find((x) => x.id === id);
+    return r ? { id: r.id, date: r.date, desa: r.desa, jenis: r.jenis, metode: r.metode, olah: fmtAngka(r.olah), tanam: fmtAngka(r.tanam), panen: fmtAngka(r.panen) } : null;
+  }
+  function cariDobel(v) { return lttRows().find((r) => r.sumber !== 'awal' && r.id !== v.id && r.date === v.date && r.desa === v.desa && r.jenis === v.jenis && r.metode === v.metode); }
+  function lttBaru(date) {
+    const wil = (S.me && S.me.wil) || [];
+    const hari = lttTgl(date), last = hari[hari.length - 1];
+    const v = { id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), date: date, desa: last ? last.desa : wil[0] || '', jenis: last ? last.jenis : jenisSaya()[0], metode: metodeL()[0], olah: '0', tanam: '0', panen: '0', baru: true };
+    if (cariDobel(v)) v.metode = metodeL().find((m) => !cariDobel(Object.assign({}, v, { metode: m }))) || v.metode;
+    S.ltEdit[v.id] = v;
+    S.ltBuka = v.id;
+  }
+  function editLt(mode, id, field, val) {
+    if (mode === 'a') { const r = S.ltA && S.ltA.rows.find((x) => x.id === id); if (r) { r[field] = val; S.ltA.dirty = true; } return; }
+    const cur = S.ltEdit[id] || Object.assign({}, lttNilai(id));
+    if (!cur.id) return;
+    cur[field] = val;
+    S.ltEdit[id] = cur;
+  }
+  /** Simpan satu isian (masuk antrean, langsung kehitung di total). false kalau belum bisa (dobel / angka salah). */
+  function commitLtt(id, diam) {
+    const v = S.ltEdit[id];
+    if (!v) return true;
+    if (!v.desa) { if (!diam) toast('Pilih desa dulu'); return false; }
+    const salah = LTT_F.find((x) => !angkaSah(v[x[0]]));
+    if (salah) { toast('Angka ' + salah[1] + ' nggak valid'); return false; }
+    const sp = lttSampai();
+    if (sp && v.date <= sp) { toast('Tanggal ini udah masuk Data sebelum PPL'); return false; }
+    const d = cariDobel(v);
+    if (d) { S.ltDobel = { id: id, ke: d.id }; S.dialog = 'lttDobel'; render(); return false; }
+    delete S.ltEdit[id];
+    const op = { action: 'ltt', id: id, mt: mtNow(), date: v.date, desa: v.desa, jenis: v.jenis, metode: v.metode, sumber: v.date < addDays(today(), -7) ? 'lampau' : 'harian' };
+    LTT_F.forEach((x) => { op[x[0]] = String(v[x[0]] == null ? '' : v[x[0]]).trim(); });
+    S.ops = S.ops.filter((o) => !(o.action === 'ltt' && o.id === id));
+    S.ops.push(op);
+    if (!S.ltt || S.ltt.mt !== mtNow()) S.ltt = { mt: mtNow(), rows: [], sampai: '' };
+    S.ltt.rows = S.ltt.rows.filter((r) => r.id !== id).concat([lttDariOp(op)]);
+    save('ltt', S.ltt); persist(); flush();
+    if (!diam) render();
+    return true;
+  }
+  function lttHapus(id) {
+    const ada = lttRows().some((r) => r.id === id);
+    delete S.ltEdit[id];
+    S.ops = S.ops.filter((o) => !(o.action === 'ltt' && o.id === id));
+    if (ada) S.ops.push({ action: 'hapusLtt', id: id });
+    if (S.ltt) { S.ltt.rows = S.ltt.rows.filter((r) => r.id !== id); save('ltt', S.ltt); }
+    if (S.ltBuka === id) S.ltBuka = null;
+    persist(); flush(); render();
+    if (ada) toast('Isian dihapus');
+  }
+  /** Form isian (desa, jenis, metode, 3 angka). mode h = harian/lampau, a = data sebelum PPL. */
+  function lttEditor(mode, v, judul, angkaJudul, dupe) {
+    const key = mode + '|' + v.id + '|';
+    const wil = (S.me && S.me.wil) || [];
+    const J = jenisSaya();
+    const desaL = v.desa && wil.indexOf(v.desa) < 0 ? [v.desa].concat(wil) : wil;
+    const jenisL = v.jenis && J.indexOf(v.jenis) < 0 ? [v.jenis].concat(J) : J;
+    let h = '<div class="g card col" style="gap:12px"><div class="row" style="gap:8px"><span class="grow t14 b">' + esc(judul) + '</span>'
+      + '<button class="link t12" style="color:var(--pink)" data-act="ltHapus" data-arg="' + esc(mode + '|' + v.id) + '">Hapus</button>'
+      + '<button class="link t12 muted" style="margin-left:10px" data-act="ltTutup" data-arg="' + esc(mode + '|' + v.id) + '">Tutup</button></div>';
+    if (!wil.length) h += '<div class="t12" style="color:var(--warn)">Isi wilayah binaan dulu di Profil > Edit profil.</div>';
+    h += '<label class="lbl">Desa<select class="inp" data-lt="' + esc(key) + 'desa">' + (v.desa ? '' : '<option value="" selected disabled>Pilih desa</option>') + desaL.map((w) => '<option' + (w === v.desa ? ' selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>';
+    if (jenisL.length > 1) h += '<label class="lbl">Jenis LTT<select class="inp" data-lt="' + esc(key) + 'jenis">' + jenisL.map((j) => '<option' + (j === v.jenis ? ' selected' : '') + '>' + esc(j) + '</option>').join('') + '</select></label>';
+    h += '<div class="lbl">Metode penanaman<div class="seg" style="width:100%" role="group" aria-label="Metode penanaman">' + metodeL().map((m) => '<button type="button" style="flex:1" class="' + (m === v.metode ? 'on' : '') + '" aria-pressed="' + (m === v.metode) + '" data-act="ltMetode" data-arg="' + esc(mode + '|' + v.id + '|' + m) + '">' + esc(m) + '</button>').join('') + '</div></div>';
+    if (dupe) h += '<div class="t12" style="color:var(--warn)">' + esc(dupe) + '</div>';
+    h += '<div class="t13 b">' + esc(angkaJudul) + '</div><div class="numgrid" style="grid-template-columns:repeat(3,minmax(0,1fr))">' + LTT_F.map((x) => '<label class="lbl">' + x[1] + '<input class="inp" inputmode="decimal" placeholder="0" maxlength="10" data-lt="' + esc(key + x[0]) + '" value="' + esc(v[x[0]] === '' || v[x[0]] == null ? '0' : v[x[0]]) + '" aria-label="' + esc(x[1] + ' dalam hektar') + '" style="height:40px;font-weight:700;font-size:15px"></label>').join('') + '</div>';
+    if (mode === 'h') h += barSimpan(stSpec('l', v.date, v.id));
+    return h + '</div>';
+  }
+  function lttKartu(r, n, act) {
+    const pm = r.metode !== metodeL()[0];
+    return '<div class="g card row" style="gap:12px;border-radius:20px;padding:12px 14px" data-act="' + act + '" data-arg="' + esc(r.id) + '" role="button" tabindex="0"><div class="icbox" style="background:var(--t0);color:var(--c0);width:40px;height:40px;font-weight:800">' + n + '</div><div class="grow col" style="gap:3px;min-width:0"><div class="t14 b ell">' + esc(r.jenis || 'LTT') + (act === 'ltABuka' ? ' · ' + esc(r.desa || 'Pilih desa') : '') + '</div><div class="row" style="gap:6px"><span class="chip" style="background:' + (pm ? 'var(--t3);color:var(--c3)' : 'var(--chip);color:var(--accent)') + '">' + esc(r.metode) + '</span>' + (act === 'ltBuka' && lttAntre(r.id) ? '<span class="t11 muted">' + (S.online ? 'Menyimpan…' : 'Di HP, dikirim pas ada sinyal') + '</span>' : '') + '</div><div class="t12 muted">Olah ' + fmtAngka(angkaN(r.olah)) + ' · Tanam ' + fmtAngka(angkaN(r.tanam)) + ' · Panen ' + fmtAngka(angkaN(r.panen)) + ' ha</div></div>' + ic('chev', 18) + '</div>';
+  }
+  /** Daftar isian satu tanggal, dikelompokkan per desa. */
+  function lttDaftar(date) {
+    const sp = lttSampai();
+    if (sp && date <= sp) return '<div class="g card col" style="gap:4px;background:var(--warn-t)"><div class="t14 b">Udah masuk Data sebelum PPL</div><div class="t12 muted">Angka sampai ' + esc(shortDate(sp)) + ' diisi sebagai total di Data sebelum PPL, jadi tanggal ini nggak bisa diisi lagi biar nggak dobel.</div></div>';
+    const L = lttTgl(date);
+    const baru = Object.keys(S.ltEdit).map((k) => S.ltEdit[k]).filter((e) => e.baru && e.date === date);
+    const wil = (S.me && S.me.wil) || [];
+    const desas = [];
+    L.concat(baru).forEach((r) => { if (desas.indexOf(r.desa) < 0) desas.push(r.desa); });
+    desas.sort((a, b) => { const ia = wil.indexOf(a), ib = wil.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); });
+    const t = L.reduce(tambah3, nol3());
+    let h = '<div class="row" style="justify-content:space-between;align-items:center;margin-top:4px"><span class="t14 b">Isian ' + esc(date === today() ? 'hari ini' : shortDate(date)) + '</span><span class="t12 muted">' + (L.length ? L.length + ' isian · ' + desas.length + ' desa' : '') + '</span></div>';
+    if (L.length) h += '<div class="g card col" style="gap:4px;padding:12px 14px;background:var(--chip)"><div class="t12 b muted">Total ' + esc(date === today() ? 'hari ini' : shortDate(date)) + '</div><div class="t14 b">Olah ' + fmtAngka(t.olah) + ' · Tanam ' + fmtAngka(t.tanam) + ' · Panen ' + fmtAngka(t.panen) + ' ha</div></div>';
+    let n = 0;
+    desas.forEach(function (d) {
+      h += '<div class="t12 b muted" style="margin:2px 0 -4px">' + esc(d || 'Belum pilih desa') + '</div>';
+      L.concat(baru).filter((r) => r.desa === d).forEach(function (r) {
+        n++;
+        if (S.ltBuka === r.id) {
+          const v = lttNilai(r.id) || r;
+          h += lttEditor('h', v, 'Isian ' + n, 'Realisasi ' + (date === today() ? 'hari ini' : shortDate(date)) + ' (ha)');
+        } else h += lttKartu(r.baru ? lttNilai(r.id) : r, n, 'ltBuka');
+      });
+    });
+    if (!L.length && !baru.length) h += '<div class="t12 muted">Belum ada isian. Satu isian = satu desa + jenis + metode. Desa yang sama boleh lebih dari satu isian kalau metode/jenisnya beda.</div>';
+    h += '<button class="sec" data-act="ltTambah" data-arg="' + date + '" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('plus', 18) + 'Tambah isian LTT</button>';
+    return h;
+  }
+  function lttTotalCard() {
+    const R = lttRows(), t = R.reduce(tambah3, nol3()), perM = {};
+    R.forEach((r) => { perM[r.metode] = (perM[r.metode] || 0) + angkaN(r.tanam); });
+    const sp = lttSampai();
+    const muat = !S.ltt || S.ltt.mt !== mtNow();
+    return '<div class="g card col" style="gap:10px;border-radius:22px" data-act="ltRinci" role="button" tabindex="0"><div class="row"><span class="grow t14 b">Total ' + esc(mtNow()) + '</span><span class="t12 b" style="color:var(--accent)">Rincian ›</span></div>' + tot3(t)
+      + '<div class="t12 sb muted">Tanam: ' + metodeL().map((m) => esc(m) + ' ' + fmtAngka(perM[m] || 0)).join(' · ') + '</div><div class="t11 muted">' + (muat ? 'Memuat data MT…' : 'Semua jenis & desa' + (sp ? ' · termasuk data sebelum PPL (s/d ' + esc(shortDate(sp)) + ')' : '')) + '</div></div>';
+  }
+  function mtPill() { return '<button class="mtpill" data-act="ltMt" aria-label="Musim tanam ' + esc(mtNow()) + ', ganti">' + ic('cal', 16) + '<b>' + esc(mtNow()) + '</b><span>Ganti</span></button>'; }
+  function subRow(act, icn, t, d) { return '<button class="folder g" data-act="' + act + '"><div class="icbox" style="background:var(--t0);color:var(--c0)">' + ic(icn, 22) + '</div><div class="grow col" style="gap:2px"><div class="row" style="gap:6px"><div class="t15 b">' + esc(t) + '</div><span class="chip" style="background:var(--chip);color:var(--muted)">Tanpa eviden</span></div><div class="t12 muted">' + esc(d) + '</div></div>' + ic('chev', 18) + '</button>'; }
+  function vLtt(f, sub, date) {
+    const list = items(date, f.name, sub);
+    const kb = list.reduce((a, x) => a + (x.kb || 0), 0);
+    let h = folderHead(sub, dayLabel(date) + ' · ' + f.name + ' / ' + sub, fColor(f.name), fTint(f.name), 'folder');
+    h += mtPill() + lttTotalCard() + lttDaftar(date);
+    h += '<div class="sub" style="margin-top:6px">Screenshot e-Pusluh · cukup 1, boleh lebih</div>';
+    h += '<button class="up" data-act="pick" data-arg="multi" style="min-height:64px">' + ic('addimg', 22) + '<span class="t13 b">Upload screenshot</span><span class="t12 muted">' + list.length + ' screenshot · ' + kb + ' KB</span></button>' + tiles(list, f);
+    const sp = lttSampai(), awal = lttRows().filter((r) => r.sumber === 'awal').reduce(tambah3, nol3());
+    h += '<div class="sub" style="margin-top:6px">Data ' + esc(mtNow()) + ' yang lampau</div>'
+      + subRow('ltLampau', 'clock', 'Isi tanggal lampau', 'Pilih tanggal di kalender, isi kayak harian')
+      + subRow('ltAwal', 'sheet', 'Data sebelum PPL', sp ? 'Total s/d ' + shortDate(sp) + ' · Tanam ' + fmtAngka(awal.tanam) + ' ha' : 'Total dari awal MT sampai sebelum pakai PPL');
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  /* ---------- Rincian total MT ---------- */
+  function vLttRinci() {
+    const R = lttRows(), t = R.reduce(tambah3, nol3());
+    const tab = S.ltRTab || 'jenis';
+    let h = folderHead('Rincian LTT', mtNow() + ' · sampai hari ini', 'var(--c0)', 'var(--t0)', 'sheet');
+    h += '<div class="g card col" style="gap:10px;border-radius:22px;border:2px solid var(--accent)"><div class="row"><span class="grow t14 b">TOTAL SEMUA</span><span class="t11 muted">' + esc(mtNow()) + '</span></div>' + tot3(t) + '</div>';
+    h += '<div class="tabs" role="group" aria-label="Kelompokkan">' + [['jenis', 'Per jenis'], ['metode', 'Per metode'], ['desa', 'Per desa']].map((x) => '<button style="flex:1" data-act="ltRTab" data-arg="' + x[0] + '" class="' + (tab === x[0] ? 'on' : '') + '" aria-pressed="' + (tab === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+    h += '<div class="t11 muted" style="text-align:right;margin:-4px 0">Olah · Tanam · Panen (ha)</div>';
+    const kunci = { jenis: (r) => r.jenis, metode: (r) => r.metode, desa: (r) => r.desa }[tab];
+    const anak = { jenis: (r) => r.metode, metode: (r) => r.jenis, desa: (r) => r.jenis + ' · ' + r.metode }[tab];
+    const G = {}, urut = [];
+    R.forEach(function (r) {
+      const k = kunci(r) || '-';
+      if (!G[k]) { G[k] = { t: nol3(), kids: {}, ku: [] }; urut.push(k); }
+      tambah3(G[k].t, r);
+      const a = anak(r);
+      if (!G[k].kids[a]) { G[k].kids[a] = nol3(); G[k].ku.push(a); }
+      tambah3(G[k].kids[a], r);
+    });
+    if (tab === 'desa') { const wil = (S.me && S.me.wil) || []; urut.sort((a, b) => { const ia = wil.indexOf(a), ib = wil.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }); }
+    else if (tab === 'jenis') { const J = jenisSaya(); urut.sort((a, b) => { const ia = J.indexOf(a), ib = J.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }); }
+    if (!urut.length) h += '<div class="t12 muted">Belum ada isian di ' + esc(mtNow()) + '.</div>';
+    urut.forEach(function (k) {
+      const g = G[k], id = tab + ':' + k, buka = !!S.ltRBuka[id];
+      h += '<div class="g card col" style="gap:8px;padding:12px 14px" data-act="ltRBuka" data-arg="' + esc(id) + '" role="button" tabindex="0" aria-expanded="' + buka + '"><div class="row" style="gap:8px"><span class="grow t14 b">' + esc(k) + '</span><span class="t13 b">' + f3(g.t) + '</span><span style="color:var(--muted);display:flex">' + ic(buka ? 'up' : 'down', 16) + '</span></div>'
+        + (buka ? g.ku.map((a) => '<div class="row" style="padding-left:10px"><span class="grow t13 muted">' + esc(a) + '</span><span class="t13">' + f3(g.kids[a]) + '</span></div>').join('') : '') + '</div>';
+    });
+    const aw = R.filter((r) => r.sumber === 'awal'), isi = R.filter((r) => r.sumber !== 'awal');
+    const tgl = isi.map((r) => r.date).sort();
+    h += '<div class="g card col" style="gap:4px;padding:12px 14px"><div class="t12 b muted">Asal angka</div>'
+      + '<div class="t12 muted">Data sebelum PPL' + (lttSampai() ? ' (s/d ' + esc(shortDate(lttSampai())) + ')' : '') + ': ' + (aw.length ? teks3(aw.reduce(tambah3, nol3())) : 'belum diisi') + '</div>'
+      + '<div class="t12 muted">Isian PPL' + (tgl.length ? ' (' + esc(shortDate(tgl[0])) + ' – ' + esc(shortDate(tgl[tgl.length - 1])) + ')' : '') + ': ' + (isi.length ? teks3(isi.reduce(tambah3, nol3())) : 'belum ada') + '</div></div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  /* ---------- Isi tanggal lampau (kalender) ---------- */
+  function vLttLampau() {
+    const t = today();
+    if (!S.ltCal) S.ltCal = (S.ltTgl || t).slice(0, 7);
+    const p = S.ltCal.split('-').map(Number);
+    const first = new Date(p[0], p[1] - 1, 1), nHari = new Date(p[0], p[1], 0).getDate();
+    const sp = lttSampai();
+    const ada = {};
+    lttRows().forEach((r) => { if (r.sumber !== 'awal') ada[r.date] = 1; });
+    let h = folderHead('Isi tanggal lampau', mtNow() + ' · LTT · tanpa eviden', 'var(--c0)', 'var(--t0)', 'clock');
+    h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><button class="back g" data-act="ltCal" data-arg="-1" aria-label="Bulan sebelumnya" style="width:36px;height:36px">' + ic('back', 18) + '</button><span class="grow t14 b" style="text-align:center">' + BLN[p[1] - 1] + ' ' + p[0] + '</span><button class="back g" data-act="ltCal" data-arg="1" aria-label="Bulan berikutnya" style="width:36px;height:36px;transform:scaleX(-1)"' + (S.ltCal >= t.slice(0, 7) ? ' disabled' : '') + '>' + ic('back', 18) + '</button></div><div class="cal">' + ['S', 'S', 'R', 'K', 'J', 'S', 'M'].map((x) => '<span class="dh" aria-hidden="true">' + x + '</span>').join('');
+    for (let i = 0; i < (first.getDay() + 6) % 7; i++) h += '<span></span>';
+    for (let d = 1; d <= nHari; d++) {
+      const ds = S.ltCal + '-' + pad(d);
+      const off = ds > t, kc = sp && ds <= sp;
+      h += '<button class="dc' + (kc ? ' kc' : ada[ds] ? ' isi' : '') + (ds === S.ltTgl ? ' pil' : '') + (off ? ' off' : '') + '"' + (off ? ' disabled' : '') + ' data-act="ltTgl" data-arg="' + ds + '" aria-label="' + esc(longDate(ds) + (ada[ds] ? ', udah diisi' : '') + (kc ? ', masuk data sebelum PPL' : '')) + '">' + d + '</button>';
+    }
+    h += '</div><div class="row" style="gap:12px;flex-wrap:wrap"><span class="lg"><i class="isi"></i>Udah diisi</span>' + (sp ? '<span class="lg"><i class="kc"></i>Masuk data sebelum PPL</span>' : '') + '</div></div>';
+    if (S.ltTgl) h += '<div class="t14 b">' + esc(longDate(S.ltTgl)) + '</div>' + lttDaftar(S.ltTgl);
+    else h += '<div class="t12 muted">Pilih tanggal di kalender buat ngisi angka LTT hari itu. Nggak perlu screenshot.</div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  /* ---------- Data sebelum PPL ---------- */
+  function siapLtA() {
+    if (S.ltA && S.ltA.mt === mtNow()) return;
+    const aw = lttRows().filter((r) => r.sumber === 'awal');
+    const isi = lttRows().filter((r) => r.sumber !== 'awal').map((r) => r.date).sort();
+    S.ltA = { mt: mtNow(), sampai: lttSampai() || (isi.length ? addDays(isi[0], -1) : addDays(today(), -1)), rows: aw.map((r) => ({ id: r.id, desa: r.desa, jenis: r.jenis, metode: r.metode, olah: fmtAngka(r.olah), tanam: fmtAngka(r.tanam), panen: fmtAngka(r.panen) })), buka: null, dirty: false, busy: false };
+    if (!S.ltA.rows.length) ltATambah();
+  }
+  function ltATambah() {
+    const wil = (S.me && S.me.wil) || [];
+    const last = S.ltA.rows[S.ltA.rows.length - 1];
+    const v = { id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), desa: last ? last.desa : wil[0] || '', jenis: last ? last.jenis : jenisSaya()[0], metode: metodeL()[0], olah: '0', tanam: '0', panen: '0' };
+    const sama = (m) => S.ltA.rows.some((r) => r.desa === v.desa && r.jenis === v.jenis && r.metode === m);
+    if (sama(v.metode)) v.metode = metodeL().find((m) => !sama(m)) || v.metode;
+    S.ltA.rows.push(v); S.ltA.buka = v.id; S.ltA.dirty = true;
+  }
+  const ltADobel = (r) => S.ltA.rows.find((x) => x !== r && x.desa === r.desa && x.jenis === r.jenis && x.metode === r.metode);
+  function vLttAwal() {
+    siapLtA();
+    const A = S.ltA, sp = lttSampai();
+    const isi = lttRows().filter((r) => r.sumber !== 'awal').map((r) => r.date).sort();
+    let h = folderHead('Data sebelum PPL', mtNow() + ' · LTT · tanpa eviden', 'var(--c0)', 'var(--t0)', 'sheet');
+    h += '<div class="t13 muted">Total angka LTT dari awal ' + esc(mtNow().replace(/ \d.*$/, '')) + ' sampai sebelum pakai PPL. Cukup isi sekali, nggak perlu eviden.</div>';
+    h += '<div class="g card col" style="gap:8px"><label class="lbl">Sampai tanggal<input class="inp" type="date" data-ltsampai="1" max="' + today() + '" value="' + esc(A.sampai) + '"></label><div class="t11 muted">Isi per tanggal cuma bisa buat tanggal setelah ini.' + (isi.length ? ' Isian per tanggal pertama: ' + esc(shortDate(isi[0])) + '.' : '') + '</div></div>';
+    A.rows.forEach(function (r, i) {
+      const d = ltADobel(r);
+      if (A.buka === r.id) h += lttEditor('a', r, 'Isian ' + (i + 1), 'Total s/d tanggal di atas (ha)', d ? 'Kombinasi desa, jenis & metode ini udah ada di isian lain. Ganti salah satunya ya.' : '');
+      else h += lttKartu(r, i + 1, 'ltABuka');
+    });
+    h += '<button class="sec" data-act="ltATambah" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('plus', 18) + 'Tambah isian</button>';
+    const t = A.rows.reduce(tambah3, nol3());
+    h += '<div class="g card col" style="gap:8px"><div class="row"><span class="grow t14 b">Total data sebelum PPL</span><span class="t11 muted">' + A.rows.length + ' isian</span></div>' + tot3(t)
+      + '<div class="row simpanbar"><span class="grow" data-st="L~~~">' + stHtml('L~~~') + '</span><button type="button" class="btnSimpan" data-act="ltASimpan"' + (A.busy ? ' disabled' : '') + '>' + (A.busy ? 'Menyimpan…' : 'Simpan') + '</button></div>'
+      + (sp ? '<div class="t11 muted">Tersimpan di server: s/d ' + esc(shortDate(sp)) + '. Kosongin semua isian terus Simpan = hapus data sebelum PPL.</div>' : '') + '</div>';
+    return art('hut', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  function ltASimpan(ganti) {
+    const A = S.ltA;
+    if (!A || A.busy) return;
+    const a = document.activeElement; if (a && a.blur) a.blur();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(A.sampai || '')) return toast('Isi "Sampai tanggal" dulu');
+    if (A.sampai > today()) return toast('"Sampai tanggal" nggak boleh lewat hari ini');
+    for (let i = 0; i < A.rows.length; i++) {
+      const r = A.rows[i];
+      if (!r.desa) { A.buka = r.id; render(); return toast('Isian ' + (i + 1) + ': pilih desa dulu'); }
+      const s = LTT_F.find((x) => !angkaSah(r[x[0]]));
+      if (s) { A.buka = r.id; render(); return toast('Isian ' + (i + 1) + ': angka ' + s[1] + ' nggak valid'); }
+      if (ltADobel(r)) { A.buka = r.id; render(); return toast('Isian ' + (i + 1) + ' sama kayak isian lain'); }
+    }
+    A.busy = true; render();
+    flush().then(function () {
+      return api('lttAwal', { mt: A.mt, sampai: A.sampai, ganti: !!ganti, rows: A.rows.map((r) => ({ id: r.id, desa: r.desa, jenis: r.jenis, metode: r.metode, olah: String(r.olah || '').trim(), tanam: String(r.tanam || '').trim(), panen: String(r.panen || '').trim() })) });
+    }).then(function (r) {
+      A.busy = false;
+      if (r.konflik) { S.ltKonflik = r.konflik; S.dialog = 'lttNabrak'; render(); return; }
+      A.dirty = false; S.dialog = null;
+      toast('Data sebelum PPL tersimpan ✓');
+      return muatLtt().then(function () { S.ltA = null; render(); });
+    }, function (e) {
+      A.busy = false; render();
+      toast(e.net ? 'Butuh sinyal buat nyimpen data sebelum PPL' : e.message);
+    });
+  }
+  /* ---------- Pilih musim tanam ---------- */
+  function tahunMt() {
+    const y = new Date().getFullYear(), L = [];
+    for (let k = y - 1; k <= y + 2; k++) { L.push(String(k)); if (k < y + 2) L.push(k + '/' + (k + 1)); }
+    const cur = (mtNow().match(/^MT \S+ (.+)$/) || [])[1];
+    if (cur && L.indexOf(cur) < 0) L.unshift(cur);
+    return L;
+  }
+  function dlgMt() {
+    const P = S.mtPil, baru = P.musim + ' ' + P.tahun, sama = baru === mtNow();
+    const ch = (L, on, act) => '<div class="hm" role="radiogroup">' + L.map((x) => '<button role="radio" aria-checked="' + (x === on) + '" class="' + (x === on ? 'on' : '') + '" data-act="' + act + '" data-arg="' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
+    return '<div class="scrim" style="align-items:flex-end;padding:0"><div class="dialog" role="dialog" aria-modal="true" aria-label="Musim tanam" style="border-radius:28px 28px 0 0;width:100%;max-width:none;margin:0;padding:24px 22px 30px;gap:14px"><div class="t18 b">Musim tanam</div><div class="t13 muted">Dipilih sekali pas ganti musim. Isian LTT kesimpan ke musim ini.</div>'
+      + '<div class="t13 b">Musim</div>' + ch(['MT I', 'MT II', 'MT III'], P.musim, 'mtMusim') + '<div class="t13 b">Tahun</div>' + ch(tahunMt(), P.tahun, 'mtTahun')
+      + (sama ? '' : '<div class="g card row" style="gap:10px;padding:12px 14px;background:var(--warn-t)"><span style="color:var(--warn);display:flex">' + ic('bell', 18) + '</span><div class="t12" style="color:var(--text)">Mulai sekarang isian LTT masuk ke <b>' + esc(baru) + '</b>. Data ' + esc(mtNow()) + ' tetap aman, bisa dilihat lagi dengan pilih musim itu.</div></div>')
+      + '<div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-ghost" data-act="mtPakai" style="background:var(--accent);color:var(--ink)"' + (sama ? ' disabled' : '') + '>' + (sama ? 'Udah dipakai' : 'Pakai ' + esc(baru)) + '</button></div></div></div>';
+  }
+  function dlgLtt() {
+    if (S.dialog === 'mt' && S.mtPil) return dlgMt();
+    if (S.dialog === 'lttDobel' && S.ltDobel) {
+      const r = lttRows().find((x) => x.id === S.ltDobel.ke);
+      if (!r) return '';
+      return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Isian udah ada" style="gap:12px"><div class="icbox" style="background:var(--warn-t);color:var(--warn)">' + ic('sheet', 22) + '</div><div class="t18 b">Isian ini udah ada</div><div class="t13 muted"><b>' + esc(r.desa + ' · ' + r.jenis + ' · ' + r.metode) + '</b> udah diisi ' + esc(r.date === today() ? 'hari ini' : shortDate(r.date)) + ' (Olah ' + fmtAngka(r.olah) + ' · Tanam ' + fmtAngka(r.tanam) + ' · Panen ' + fmtAngka(r.panen) + '). Biar nggak kehitung dua kali, ubah yang itu aja ya.</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-ghost" data-act="ltBukaDobel" style="background:var(--accent);color:var(--ink)">Buka isian itu</button></div></div></div>';
+    }
+    if (S.dialog === 'lttNabrak' && S.ltKonflik) {
+      const k = S.ltKonflik, mundur = addDays(k.dari, -1);
+      const rentang = k.dari === k.sampai ? shortDate(k.dari) : shortDate(k.dari) + ' – ' + shortDate(k.sampai);
+      return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Tanggal nabrak" style="gap:12px"><div class="icbox" style="background:var(--warn-t);color:var(--warn)">' + ic('cal', 22) + '</div><div class="t18 b">Tanggalnya nabrak isian per tanggal</div><div class="t13 muted">Kamu udah isi per tanggal <b>' + esc(rentang) + '</b> (' + k.n + ' isian, Tanam ' + fmtAngka(k.tanam) + ' ha). Biar nggak kehitung dobel, pilih salah satu:</div>'
+        + '<button class="g card col" data-act="ltMundur" style="gap:2px;text-align:left;border:1.5px solid var(--accent)"><span class="t14 b">Mundurin jadi s/d ' + esc(shortDate(mundur)) + '</span><span class="t12 muted">Data awal cuma buat sebelum ' + esc(shortDate(k.dari)) + '. Isian per tanggal tetap.</span></button>'
+        + '<button class="g card col" data-act="ltGanti" style="gap:2px;text-align:left"><span class="t14 b">Ganti pakai data awal</span><span class="t12 muted">Isian per tanggal ' + esc(rentang) + ' dihapus, diganti total data awal.</span></button>'
+        + '<button class="btn-ghost" data-act="dlgClose" style="height:46px;border-radius:14px">Batal</button></div></div>';
+    }
+    return '';
+  }
+  const ACT_LTT = {
+    ltMt: () => { const m = mtNow().match(/^(MT \S+) (.+)$/) || []; S.mtPil = { musim: m[1] || 'MT I', tahun: m[2] || String(new Date().getFullYear()) }; S.dialog = 'mt'; render(); },
+    mtMusim: (x) => { S.mtPil.musim = x; render(); },
+    mtTahun: (x) => { S.mtPil.tahun = x; render(); },
+    mtPakai: () => {
+      const baru = S.mtPil.musim + ' ' + S.mtPil.tahun;
+      S.dialog = null;
+      if (baru === mtNow()) return render();
+      S.me.mt = baru; save('me', S.me);
+      S.ops = S.ops.filter((o) => o.action !== 'setMt'); S.ops.push({ action: 'setMt', mt: baru });
+      S.ltEdit = {}; S.ltBuka = null; S.ltA = null; S.ltTgl = null;
+      S.ltt = { mt: baru, rows: [], sampai: '' }; save('ltt', S.ltt);
+      persist(); flush(); muatLtt(); render(); toast('Sekarang pakai ' + baru);
+    },
+    ltRinci: () => { S.ltRBuka = {}; go('lttrinci'); },
+    ltRTab: (x) => { S.ltRTab = x; render(); },
+    ltRBuka: (k) => { S.ltRBuka[k] = !S.ltRBuka[k]; render(); },
+    ltLampau: () => { S.ltTgl = null; S.ltCal = null; go('lttlampau'); },
+    ltAwal: () => { if (!(S.ltA && S.ltA.dirty && S.ltA.mt === mtNow())) S.ltA = null; go('lttawal'); },
+    ltCal: (n) => { const p = (S.ltCal || today().slice(0, 7)).split('-').map(Number); const d = new Date(p[0], p[1] - 1 + Number(n), 1); const k = d.getFullYear() + '-' + pad(d.getMonth() + 1); if (k <= today().slice(0, 7)) { S.ltCal = k; render(); } },
+    ltTgl: (d) => { if (d > today()) return; S.ltTgl = d; S.ltBuka = null; render(); },
+    ltTambah: (d) => { const a = document.activeElement; if (a && a.blur) a.blur(); if (S.ltBuka && S.ltEdit[S.ltBuka] && !commitLtt(S.ltBuka, true)) return; lttBaru(d); render(); },
+    ltBuka: (id) => { const a = document.activeElement; if (a && a.blur) a.blur(); if (S.ltBuka && S.ltBuka !== id && S.ltEdit[S.ltBuka] && !commitLtt(S.ltBuka, true)) return; S.ltBuka = id; render(); },
+    ltTutup: (arg) => {
+      const p = arg.split('|');
+      const a = document.activeElement; if (a && a.blur) a.blur();
+      if (p[0] === 'a') { S.ltA.buka = null; return render(); }
+      if (S.ltEdit[p[1]] && !commitLtt(p[1], true)) return;
+      S.ltBuka = null; render();
+    },
+    ltHapus: (arg) => {
+      const p = arg.split('|');
+      if (p[0] === 'a') { S.ltA.rows = S.ltA.rows.filter((r) => r.id !== p[1]); S.ltA.dirty = true; return render(); }
+      lttHapus(p[1]);
+    },
+    ltMetode: (arg) => {
+      const p = arg.split('|');
+      editLt(p[0], p[1], 'metode', p[2]);
+      if (p[0] === 'h') commitLtt(p[1]); else render();
+    },
+    ltBukaDobel: () => { const D = S.ltDobel; S.dialog = null; S.ltDobel = null; if (D) { delete S.ltEdit[D.id]; S.ltBuka = D.ke; } render(); },
+    ltABuka: (id) => { S.ltA.buka = id; render(); },
+    ltATambah: () => { ltATambah(); render(); },
+    ltASimpan: () => ltASimpan(false),
+    ltMundur: () => { S.dialog = null; S.ltA.sampai = addDays(S.ltKonflik.dari, -1); S.ltA.dirty = true; ltASimpan(false); },
+    ltGanti: () => { S.dialog = null; ltASimpan(true); },
+  };
+  /* ---------- Pantau LTT (total per MT) ---------- */
+  function mtPilihan() {
+    const L = [];
+    tahunMt().forEach((t) => ['MT I', 'MT II', 'MT III'].forEach((m) => L.push(m + ' ' + t)));
+    const mt = (S.ptl && S.ptl.mt) || mtNow();
+    if (L.indexOf(mt) < 0) L.unshift(mt);
+    return L;
+  }
+  function muatPtl(bpp) {
+    if (!lttCfg() || !lttCfg().form) return;
+    bpp = bpp || '';
+    const mt = (S.ptl && S.ptl.mt) || mtNow();
+    const lama = S.ptl && S.ptl.mt === mt && S.ptl.bpp === bpp ? S.ptl.data : null;
+    const L = S.ptl = { mt: mt, bpp: bpp, data: lama, busy: true, err: '', kab: S.ptl ? S.ptl.kab : false };
+    render();
+    api('lttPantau', { mt: mt, bpp: bpp }).then(function (r) { if (S.ptl !== L) return; L.busy = false; L.data = r; render(); },
+      function (e) { if (S.ptl !== L) return; L.busy = false; L.err = e.net && !e.server ? 'Butuh internet' : e.message; render(); });
+  }
+  function ptlCard(bpp) {
+    if (!lttCfg() || !lttCfg().form) return '';
+    bpp = bpp || '';
+    const L = S.ptl && S.ptl.bpp === bpp ? S.ptl : null, D = L && L.data;
+    const mt = (S.ptl && S.ptl.mt) || mtNow();
+    return '<div class="g card col" style="gap:10px;border-radius:22px" data-act="ptlBuka" data-arg="' + esc(bpp) + '" role="button" tabindex="0"><div class="row"><span class="grow t14 b">LTT · ' + esc(mt) + '</span><span class="t12 b" style="color:var(--accent)">' + (isSuper() && !bpp ? 'Per BPP' : 'Per penyuluh') + ' ›</span></div><div class="t12 muted" style="margin-top:-6px">' + (isSuper() && !bpp ? 'Se-kabupaten' : 'BPP ' + esc(bpp || (S.me && S.me.bpp) || '')) + ' · semua jenis, desa & metode</div>'
+      + (D ? tot3(D.total) : '<div class="t12 muted">' + (L && L.err ? esc(L.err) : 'Memuat…') + '</div>') + '</div>';
+  }
+  function vPantauLtt() {
+    const L = S.ptl;
+    if (!L) return vPantau();
+    const D = L.data;
+    const kab = isSuper() && !L.bpp;
+    let h = '<div class="row">' + backBtn() + '<div class="grow col" style="gap:0"><h1 class="ell">LTT ' + (kab ? 'se-kabupaten' : 'BPP ' + esc(L.bpp || (S.me && S.me.bpp) || '')) + '</h1><div class="sub">Total per musim tanam · cuma bisa lihat</div></div></div>';
+    h += '<label class="lbl">Musim tanam<select class="inp" data-ptmt="1">' + mtPilihan().map((m) => '<option' + (m === L.mt ? ' selected' : '') + '>' + esc(m) + '</option>').join('') + '</select></label>';
+    if (D) {
+      h += '<div class="g card col" style="gap:10px;border-radius:22px;border:2px solid var(--accent)"><div class="row"><span class="grow t14 b">TOTAL SEMUA</span><span class="t11 muted">' + esc(D.mt) + (L.busy ? ' · memperbarui…' : '') + '</span></div>' + tot3(D.total)
+        + '<div class="t12 sb muted">Tanam: ' + metodeL().map((m) => esc(m) + ' ' + fmtAngka((D.metode[m] || {}).tanam || 0)).join(' · ') + '</div></div>';
+      if (kab) {
+        h += D.bpps.map((b) => '<button class="mrow g" data-act="ptlBpp" data-arg="' + esc(b.bpp) + '"><div class="icbox" style="width:40px;height:40px;background:var(--tint);color:var(--accent)">' + ic('team', 20) + '</div><div class="grow col" style="gap:1px;min-width:0"><div class="t14 b ell">BPP ' + esc(b.bpp) + '</div><div class="t12 ' + (b.tanam || b.olah || b.panen ? '' : 'muted') + '">' + (b.tanam || b.olah || b.panen ? teks3(b) + ' ha' : 'Belum ada isian') + '</div></div>' + ic('chev', 18) + '</button>').join('');
+      } else {
+        h += D.orang.map((m) => '<div class="mrow g"><div class="grow col" style="gap:1px;min-width:0"><div class="t14 b ell">' + esc(m.nama) + '</div><div class="t12 ' + (m.tanam || m.olah || m.panen ? '' : 'muted') + '">' + (m.tanam || m.olah || m.panen ? teks3(m) + ' ha' : 'Belum ada isian') + '</div></div></div>').join('') || '<div class="msg">Belum ada anggota</div>';
+      }
+    } else if (L.busy) h += '<div class="msg">Lagi ngambil data LTT…</div>';
+    if (L.err) h += '<div class="g card col" style="gap:8px"><div class="err">' + esc(L.err) + '</div><button class="sec" data-act="ptlMuat">Coba lagi</button></div>';
+    return art('terraces', 'bgbottom') + '<div class="screen"><main class="scroll">' + h + '</main>' + nav() + '</div>';
+  }
+  Object.assign(ACT_LTT, {
+    ptlBuka: (bpp) => { S.ptl = Object.assign(S.ptl || {}, { kab: false }); if (!S.ptl.data || S.ptl.bpp !== (bpp || '')) muatPtl(bpp); go('pantaultt'); },
+    ptlBpp: (bpp) => { S.ptl.kab = true; muatPtl(bpp); },
+    ptlMuat: () => muatPtl(S.ptl ? S.ptl.bpp : ''),
+  });
   function vFlat(f, sub, date) {
+    if (sub && isLttSub(f, sub)) return vLtt(f, sub, date);
     if (f.type === 'Foto') return vKunjungan(f, date);
     if (f.type === 'PMAAS') return vPmaas(f, date);
     const list = items(date, f.name, sub == null ? null : sub);
@@ -1241,7 +1680,10 @@
       if (pms) h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:' + fColor(R.data.formPmaas) + ';display:flex">' + ic('user', 18) + '</span><span class="grow t14 b">' + esc(R.data.formPmaas || 'PMAAS') + '</span><span class="t11 muted">' + pms.hari + ' dari ' + pms.totalHari + ' hari ada entri</span></div><div class="sgrid">'
         + '<div class="stat"><span class="t11 muted">Jumlah petani</span><b>' + pms.jumlah + '</b></div><div class="stat"><span class="t11 muted">Poktan</span><b>' + pms.poktan + '</b></div>'
         + '<div class="stat"><span class="t11 muted">Screenshot</span><b>' + pms.ss + '</b></div></div></div>';
-      if (!sum.length && !ks && !pms) h += '<div class="msg">Belum ada data buat direkap</div>';
+      const lts = window.REKAP.lttSummary ? window.REKAP.lttSummary(R.data) : null;
+      if (lts) h += '<div class="g card col" style="gap:10px"><div class="row" style="gap:8px"><span style="color:var(--c0);display:flex">' + ic('sheet', 18) + '</span><span class="grow t14 b">LTT</span><span class="t11 muted">' + lts.isian + ' isian di periode ini</span></div>' + tot3(lts.periode)
+        + lts.mt.map((m) => '<div class="t12 muted">Total ' + esc(m.mt) + ': ' + esc(teks3(m.t)) + ' ha</div>').join('') + '</div>';
+      if (!sum.length && !ks && !pms && !lts) h += '<div class="msg">Belum ada data buat direkap</div>';
       h += '<button class="pri" data-act="rkSave" ' + (R.saving ? 'disabled' : '') + '>' + (R.saving ? '<span class="spin"></span>' : ic('dl', 18) + 'Unduh Excel') + '</button>';
       if (R.saved) h += '<div class="g card row" style="padding:10px 12px"><span style="color:var(--accent);display:flex">' + ic('check', 18) + '</span><div class="grow col" style="gap:0"><div class="t13 sb ell">' + esc(R.saved.name) + '</div><div class="t11 muted">Tersimpan di ' + esc(R.saved.folder || 'Download') + '</div></div>' + (R.saved.uri ? '<button class="btnBuka" data-act="rkOpen">Buka</button>' : '') + '</div>';
       h += '<div class="t11 muted">Isi file: ' + (kab ? 'sama kayak rekap BPP, tapi semua penyuluh se-kabupaten dan ada kolom BPP-nya;' : '') + (bpp ? ' lembar LTT per tanggal, anggota, dan desa; lembar KCD per tanggal, anggota, dan desa (anggota WAG tiap desa); lembar Kunjungan per kunjungan; lembar PMAAS per petani; plus total per anggota dan total BPP.' : 'lembar LTT per tanggal dan desa binaan, plus total per desa; lembar KCD per tanggal, dengan kolom anggota WAG tiap desa binaan; lembar Kunjungan berisi judul, poktan, desa, peserta, dan jumlah foto; lembar PMAAS berisi nama petani, poktan, desa, dan jumlah screenshot.') + ' Bisa dibuka di Excel, Google Sheets, atau WPS.</div>';
@@ -1264,6 +1706,7 @@
       if (addDays(today(), -S.pt.dayOff) !== date) return;
       P.busy = false; P.data = r; render();
     }, function (e) { P.busy = false; P.err = e.net && !e.server ? 'Pantau butuh internet' : e.message; render(); });
+    muatPtl(isSuper() ? P.bpp : '');
   }
   /* ---------- Pantau se-kabupaten (Super Admin) ---------- */
   function ptRow(m, pakaiBpp) {
@@ -1294,7 +1737,7 @@
       if (D) {
         const adm = L.find((m) => m.admin);
         h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + beres + ' dari ' + L.length + ' anggota beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (adm ? ' · admin BPP: ' + esc(adm.nama) : '') + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
-        h += '<button class="sec" data-act="rekapBppIni" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('sheet', 18) + 'Rekap Excel BPP ini</button>';
+        h += '<button class="sec" data-act="rekapBppIni" style="display:flex;align-items:center;justify-content:center;gap:8px">' + ic('sheet', 18) + 'Rekap Excel BPP ini</button>' + ptlCard(P.bpp);
         h += L.map((m) => ptRow(m, false)).join('') || '<div class="msg">Belum ada anggota di BPP ini</div>';
       }
     } else {
@@ -1303,6 +1746,7 @@
         const pct = D.total ? Math.round((D.beres / D.total) * 100) : 0;
         const bppKurang = D.bpps.filter((b) => b.belum).length;
         h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + D.beres + ' dari ' + D.total + ' penyuluh beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (D.total - D.beres ? ' · ' + (D.total - D.beres) + ' belum lengkap di ' + bppKurang + ' BPP' : '') + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
+        h += ptlCard('');
         h += '<label class="cari g">' + ic('search', 18) + '<input type="search" data-cari="1" value="' + esc(P.q || '') + '" placeholder="Cari nama penyuluh atau NIP…" aria-label="Cari nama penyuluh atau NIP" enterkeyhint="search"></label>';
         h += '<div class="col" id="ptHasil" style="gap:10px">' + ptHasil(D) + '</div>';
       }
@@ -1320,7 +1764,7 @@
     h += '<div class="days g">' + [6, 5, 4, 3, 2, 1, 0].map(function (i) { const d = addDays(today(), -i), dd = parseD(d), on = P.dayOff === i; return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" aria-label="' + esc(longDate(d)) + '" data-act="ptDay" data-arg="' + i + '"><small>' + HR[dd.getDay()] + '</small><b>' + dd.getDate() + '</b></button>'; }).join('') + '</div>';
     if (D) {
       const pct = D.total ? Math.round((D.beres / D.total) * 100) : 0;
-      h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + D.beres + ' dari ' + D.total + ' anggota beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>';
+      h += '<div class="g card row" style="border-radius:22px"><div class="icbox" style="background:var(--tint);color:var(--accent)">' + ic('team', 24) + '</div><div class="grow col" style="gap:6px"><div class="t18 b">' + D.beres + ' dari ' + D.total + ' anggota beres</div><div class="t12 muted">' + esc(dayLabel(date)) + (P.busy ? ' · memperbarui…' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div><button class="back" data-act="ptLoad" aria-label="Muat ulang" style="border:0;background:transparent">' + ic('refresh', 20) + '</button></div>' + ptlCard('');
       D.list.forEach(function (m) {
         h += '<button class="mrow g" data-act="ptOpen" data-arg="' + esc(m.username) + '">' + avHtml(m, 's40') + '<div class="grow col" style="gap:1px"><div class="t14 b ell">' + esc(m.nama) + (m.admin ? ' <span class="t11 muted">(Admin)</span>' : '') + '</div><div class="t12 muted">Laporan ' + m.done + '/' + m.total + ' · Eviden ' + m.ev + '/' + m.evMax + '</div></div>' + stChip(m) + '</button>';
       });
@@ -1575,6 +2019,8 @@
 
   function dialogs() {
     if (S.viewer) return viewer();
+    const dLtt = dlgLtt();
+    if (dLtt) return dLtt;
     if (S.dialog === 'avatar') {
       const cur = S.avTmp != null ? S.avTmp : (S.pf && S.pf.avatar) || '';
       const nama = (S.pf && S.pf.nama) || (S.me && S.me.nama) || '';
@@ -1606,7 +2052,7 @@
   let jariTurun = false, jariT = null, tundaRender = false, paksaRender = false, pulihFokus = false, pindahKolom = false;
   function lagiNgetik() {
     const a = document.activeElement;
-    return !!(a && a.tagName === 'INPUT' && root.contains(a) && a.dataset && (a.dataset.num || a.dataset.kun || a.dataset.pm));
+    return !!(a && a.tagName === 'INPUT' && root.contains(a) && a.dataset && (a.dataset.num || a.dataset.kun || a.dataset.pm || a.dataset.lt));
   }
   function lepasJari() {
     clearTimeout(jariT); jariTurun = false;
@@ -1632,11 +2078,11 @@
     }
     if (!paksaRender && lastView === S.view && S.view !== 'boot' && (jariTurun || pindahKolom || lagiNgetik())) { tundaRender = true; patchTunda(); return; }
     tundaRender = false;
-    const V = { boot: () => art('dawn', 'bgfull'), landing: vLanding, login: vLogin, mustchange: vMustChange, today: vToday, history: vHistory, histday: vHistDay, eviden: vToday, evform: vEvForm, evsub: vEvSub, evlcs: vEvLcs, profile: vProfile, editprof: vEditProf, chpass: vChPass, storage: vStorage, share: vShare, rekap: vRekap, pantau: vPantau, pantaudet: vPantauDet, zips: vZips };
+    const V = { boot: () => art('dawn', 'bgfull'), landing: vLanding, login: vLogin, mustchange: vMustChange, today: vToday, history: vHistory, histday: vHistDay, eviden: vToday, evform: vEvForm, evsub: vEvSub, evlcs: vEvLcs, profile: vProfile, editprof: vEditProf, chpass: vChPass, storage: vStorage, share: vShare, rekap: vRekap, pantau: vPantau, pantaudet: vPantauDet, zips: vZips, lttrinci: vLttRinci, lttlampau: vLttLampau, lttawal: vLttAwal, pantaultt: vPantauLtt };
     const sc = root.querySelector('.scroll');
     const top = sc && !resetScroll && lastView === S.view ? sc.scrollTop : 0;
     const active = document.activeElement;
-    const focusKey = active && active.dataset ? (active.dataset.bind || active.dataset.num || active.dataset.kun || active.dataset.pm) : null;
+    const focusKey = active && active.dataset ? (active.dataset.bind || active.dataset.num || active.dataset.kun || active.dataset.pm || active.dataset.lt) : null;
     const sel = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
     const dl = root.querySelector('.dialog'), dlTop = dl ? dl.scrollTop : 0;
     root.innerHTML = '<div class="app' + (S.dark ? ' dark' : '') + '">' + (V[S.view] || vToday)() + dialogs() + (S.toast ? '<div class="toast" role="status">' + esc(S.toast) + '</div>' : '') + (!S.online && S.token ? '<div class="offline">Nggak ada sinyal. Centang & upload disimpan dulu, dikirim pas ada sinyal.</div>' : (S.srv && S.token ? '<div class="offline">' + esc(S.srv) + '. Dicoba kirim lagi otomatis.</div>' : (WEB && S.token && S.queue.some((x) => x.status === 'antre' || x.status === 'kirim') ? '<div class="offline" style="background:#93c5fd;color:#0b2545">Jangan tutup PPL dulu, ' + S.queue.filter((x) => x.status === 'antre' || x.status === 'kirim').length + ' file lagi dikirim…</div>' : ''))) + '</div>';
@@ -1652,7 +2098,7 @@
     if (Object.keys(perluThumb).length) { clearTimeout(thumbT); thumbT = setTimeout(ambilThumbs, 400); }
     if (S.viewer) pasangZoom();
     if (focusKey) {
-      const el = root.querySelector('[data-bind="' + focusKey + '"],[data-num="' + focusKey + '"],[data-kun="' + focusKey + '"],[data-pm="' + focusKey + '"]');
+      const el = root.querySelector('[data-bind="' + focusKey + '"],[data-num="' + focusKey + '"],[data-kun="' + focusKey + '"],[data-pm="' + focusKey + '"],[data-lt="' + focusKey + '"]');
       if (el) { pulihFokus = true; el.focus(); pulihFokus = false; if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { /* select */ } }
     }
     aturEnter();
@@ -1813,7 +2259,7 @@
     rekapBpp: () => bukaRekap('bpp'),
     rekapSemua: () => bukaRekap('semua'),
     rekapBppIni: () => bukaRekap('bpp', S.pt.bpp),
-    ptBpp: (b) => { S.pt.bpp = b || ''; render(true); },
+    ptBpp: (b) => { S.pt.bpp = b || ''; render(true); if (!(S.ptl && S.ptl.bpp === S.pt.bpp && S.ptl.data)) muatPtl(S.pt.bpp); },
     rkQuick: (k) => { const p = rkPeriode(k); S.rk.from = p[0]; S.rk.to = p[1]; S.rk.quick = k; muatRekap(); },
     rkLoad: () => { S.rk.quick = ''; muatRekap(); },
     rkSave: simpanRekap,
@@ -1865,6 +2311,7 @@
     const fn = ACT[el.dataset.act];
     if (fn) { paksaRender = true; try { fn(el.dataset.arg, el); } finally { paksaRender = false; } }
   });
+  Object.assign(ACT, ACT_LTT);
   root.addEventListener('submit', function (e) {
     e.preventDefault();
     if (e.target.dataset.form === 'login') doLogin();
@@ -1892,21 +2339,28 @@
     } else if (el.dataset.pm) {
       const p = el.dataset.pm.split('|');
       editPm(p[0], p[1], p[2], el.value);
+    } else if (el.dataset.lt) {
+      const p = el.dataset.lt.split('|');
+      editLt(p[0], p[1], p[2], el.value);
+      if (p[0] === 'a') root.querySelectorAll('[data-st^="L~"]').forEach((t) => { t.innerHTML = stHtml(t.dataset.st); });
+    } else if (el.dataset.ltsampai) {
+      if (S.ltA) { S.ltA.sampai = el.value; S.ltA.dirty = true; }
+      root.querySelectorAll('[data-st^="L~"]').forEach((t) => { t.innerHTML = stHtml(t.dataset.st); });
     }
-    if (el.dataset.num || el.dataset.kun || el.dataset.pm) { const c = el.closest('.card'); const t = c && c.querySelector('[data-st]'); if (t) t.innerHTML = stHtml(t.dataset.st); }
+    if (el.dataset.num || el.dataset.kun || el.dataset.pm || el.dataset.lt) { const c = el.closest('.card'); const t = c && c.querySelector('[data-st]'); if (t) t.innerHTML = stHtml(t.dataset.st); }
   });
   root.addEventListener('keydown', function (e) {
     const el = e.target;
-    if (e.key !== 'Enter' || el.tagName !== 'INPUT' || !el.dataset || !(el.dataset.num || el.dataset.kun || el.dataset.pm)) return;
+    if (e.key !== 'Enter' || el.tagName !== 'INPUT' || !el.dataset || !(el.dataset.num || el.dataset.kun || el.dataset.pm || el.dataset.lt)) return;
     e.preventDefault();
     const L = kolomIsian(), nx = L[L.indexOf(el) + 1];
-    if (nx) { pindahKolom = true; try { nx.focus(); } finally { pindahKolom = false; } if (!nx.dataset.num && !/\|peserta$/.test(nx.dataset.kun || '')) try { const L2 = nx.value.length; nx.setSelectionRange(L2, L2); } catch (x) { /* */ } try { nx.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) { /* */ } }
+    if (nx) { pindahKolom = true; try { nx.focus(); } finally { pindahKolom = false; } if (!nx.dataset.num && !nx.dataset.lt && !/\|peserta$/.test(nx.dataset.kun || '')) try { const L2 = nx.value.length; nx.setSelectionRange(L2, L2); } catch (x) { /* */ } try { nx.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) { /* */ } }
     else el.blur();
   });
   // Kolom angka isinya 0: pas diketuk, 0-nya hilang biar tinggal ketik. Kalau dibiarkan kosong, nanti tersimpan 0 lagi.
   root.addEventListener('focusin', function (e) {
     const el = e.target;
-    if (pulihFokus || !el.dataset || !(el.dataset.num || (el.dataset.kun && /\|peserta$/.test(el.dataset.kun))) || el.readOnly) return;
+    if (pulihFokus || !el.dataset || !(el.dataset.num || (el.dataset.lt && el.tagName === 'INPUT') || (el.dataset.kun && /\|peserta$/.test(el.dataset.kun))) || el.readOnly) return;
     el._diketik = false;
     if (el.value === '0') el.value = '';
     else { el._pilih = true; setTimeout(function () { if (!el._diketik) try { el.select(); } catch (x) { /* */ } }, 0); }
@@ -1918,9 +2372,15 @@
   root.addEventListener('change', function (e) {
     const el = e.target;
     if (el.dataset.bind && el.tagName === 'SELECT') { const p = el.dataset.bind.split('.'); if (p[0] === 'pf') S.pf[p[1]] = el.value; }
+    if (el.dataset.ptmt && S.ptl) { S.ptl.mt = el.value; muatPtl(S.ptl.bpp); }
     if (el.dataset.num) { const p = el.dataset.num.split('|'); commitNum(p[0], p[1], p[2]); }
     if (el.dataset.kun) { const p = el.dataset.kun.split('|'); if (el.tagName === 'SELECT') editKun(p[0], p[1], p[2], el.value); commitKun(p[0], p[1]); }
     if (el.dataset.pm) { const p = el.dataset.pm.split('|'); if (el.tagName === 'SELECT') editPm(p[0], p[1], p[2], el.value); commitPm(p[0], p[1]); }
+    if (el.dataset.lt) {
+      const p = el.dataset.lt.split('|');
+      if (el.tagName === 'SELECT') editLt(p[0], p[1], p[2], el.value);
+      if (p[0] === 'h') commitLtt(p[1], el.tagName !== 'SELECT'); else if (el.tagName === 'SELECT') render();
+    }
   });
 
   /* ================= Boot ================= */
