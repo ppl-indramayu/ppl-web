@@ -970,7 +970,7 @@
       + (jml > 1 && !ss.length ? '<button class="link t12" style="color:var(--pink)" data-act="pmHapus" data-arg="' + n + '">Hapus</button>' : '') + (jml > 1 ? '<button class="link t12" data-act="pmBuka" data-arg="">Tutup</button>' : '') + '</div>';
     h += '<div class="t13 b">Data petani</div><div class="numgrid"><label class="lbl">Kabupaten/Kota<input class="inp" value="' + esc(kab) + '" readonly style="background:var(--chip);color:var(--muted)"></label>'
       + inp('kec', 'Kecamatan', 'maxlength="60" autocapitalize="words" placeholder="Kecamatan"') + '</div>'
-      + '<label class="lbl">Desa<select class="inp" data-pm="' + key + 'desa"><option value="">Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
+      + '<label class="lbl">Desa<select class="inp" data-pm="' + key + 'desa"><option value="" disabled' + (k.desa ? '' : ' selected') + '>Pilih desa</option>' + wil.map((w) => '<option ' + (w === k.desa ? 'selected' : '') + '>' + esc(w) + '</option>').join('') + '</select></label>'
       + inp('poktan', 'Nama kelompok tani', 'list="poktanList" maxlength="100" autocapitalize="words" placeholder="Nama kelompok tani"')
       + inp('petani', 'Nama petani', 'maxlength="100" autocapitalize="words" placeholder="mis. Pak Darmin"');
     if (!wil.length) h += '<div class="t11 muted">Pilihan desa muncul kalau wilayah binaan udah diisi di Edit profil.</div>';
@@ -1591,6 +1591,7 @@
         + '<div class="t11 muted">Pasang di atas app lama aja, data tetap aman.</div><div class="btns">' + (U.required ? '' : '<button class="btn-ghost" data-act="updLater">Nanti</button>') + '<button class="btn-ok" data-act="updGo">Update sekarang</button></div></div></div>';
     }
     if (S.dialog === 'exit') return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Keluar dari PPL"><div class="icbox" style="background:var(--pink-t);color:var(--pink)">' + ic('out', 22) + '</div><div class="t18 b">Keluar dari PPL?</div><div class="t13 muted">Laporan dikit Ang, aja padu keluar-keluar saja!</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-danger" data-act="exitApp">Keluar</button></div></div></div>';
+    if (S.dialog === 'pmKurang' && S.pmKurang) return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Isian belum lengkap"><div class="icbox" style="background:var(--warn-t);color:var(--warn)">' + ic('pen', 22) + '</div><div class="t18 b">' + esc(S.pmKurang.list.join(', ')) + ' belum diisi</div><div class="t13 muted">Di G-form kolom ini wajib, jadi nanti harus diisi manual di sana. Tetap buka G-form?</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Isi dulu</button><button class="btn-ghost" data-act="pmGformTetap" style="background:var(--accent);color:var(--ink)">Tetap buka</button></div></div></div>';
     if (S.dialog === 'logout') return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Keluar dari akun"><div class="t18 b">Keluar dari akun?</div><div class="t13 muted">' + (S.queue.length ? 'Masih ada ' + S.queue.length + ' file yang belum terkirim. Kalau keluar sekarang, file itu ikut kehapus dari HP.' : 'Nanti harus masuk lagi pakai username dan password.') + '</div><div class="btns"><button class="btn-ghost" data-act="dlgClose">Batal</button><button class="btn-danger" data-act="logout">Keluar</button></div></div></div>';
     return '';
   }
@@ -1711,11 +1712,19 @@
       if (el) el.parentNode.querySelectorAll('button').forEach((b) => { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
       patchTunda();
     },
-    pmGform: (n) => {
+    pmGform: (n, el, yakin) => {
       const d = addDays(today(), -S.dayOff), f = forms().find((x) => x.type === 'PMAAS');
       if (!f) return;
       const a = document.activeElement; if (a && root.contains(a) && a.blur) a.blur();
       if (S.pmEdit[d + '|' + n]) commitPm(d, n, true);
+      if (!yakin) {
+        // Kolom wajib di G-form yang masih kosong: tanya dulu sebelum dibuka
+        const k = pmaasTgl(d)[n] || {};
+        const kurang = [['kec', 'Kecamatan'], ['desa', 'Desa'], ['poktan', 'Nama kelompok tani'], ['petani', 'Nama petani']]
+          .filter((x) => !String(k[x[0]] || (x[0] === 'kec' && S.me && (S.me.kec || S.me.bpp)) || '').trim()).map((x) => x[1]);
+        if (kurang.length) { S.pmKurang = { n: n, list: kurang }; S.dialog = 'pmKurang'; render(); return; }
+      }
+      if (S.dialog === 'pmKurang') S.dialog = null;
       if (!f.link) { toast('Link G-form belum diisi admin di Sheet'); return; }
       const g = pmGformUrl(f, pmaasTgl(d)[n] || {});
       if (!g.isi) toast('Kode G-form belum disiapin admin, jadi form-nya kebuka kosong dulu');
@@ -1751,6 +1760,7 @@
     logoutAsk: () => { S.dialog = 'logout'; render(); },
     logout: () => { S.queue.forEach((x) => { try { N.remove(x.file); } catch (e) { /* */ } }); api('logout').catch(function () { /* */ }); forceLogout(''); },
     dlgClose: () => { S.dialog = null; render(); },
+    pmGformTetap: () => { const n = S.pmKurang && S.pmKurang.n; S.dialog = null; if (n) ACT.pmGform(n, null, true); },
     pv: openViewer,
     pvClose: () => { S.viewer = null; render(); },
     pvDl: () => {

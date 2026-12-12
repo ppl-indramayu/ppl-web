@@ -1,5 +1,5 @@
 /* Simpan tampilan PPL di HP supaya app tetap kebuka walau tanpa sinyal. Data tetap lewat internet. */
-const CACHE = 'ppl-web-v1.4.2';
+const CACHE = 'ppl-web-v1.4.3';
 const FILES = [
   './', 'index.html', 'style.css', 'art.js', 'avatars.js', 'logo.js', 'xlsx.js', 'rekap.js', 'web.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png',
