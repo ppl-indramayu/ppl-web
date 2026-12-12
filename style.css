@@ -250,3 +250,10 @@ button.tile.tbtn{display:block;width:100%;padding:0;font:inherit;cursor:pointer}
 .cari{display:flex;align-items:center;gap:10px;border-radius:16px;padding:0 14px;height:48px;border:1px solid var(--glass-b);color:var(--muted)}
 .cari input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:14px;color:var(--text);outline:none;height:100%}
 .cari input::placeholder{color:var(--dim)}
+.hm{display:flex;flex-wrap:wrap;gap:6px}
+.hm button{border:0;border-radius:12px;padding:8px 12px;font-size:12px;font-weight:700;background:var(--chip);color:var(--text);min-height:36px}
+.hm button.on{background:var(--accent);color:var(--ink)}
+.yt{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;font-weight:600;color:var(--text);min-height:44px}
+.seg{display:flex;background:var(--chip);border-radius:12px;padding:3px;gap:2px;flex-shrink:0}
+.seg button{border:0;background:transparent;min-width:56px;min-height:34px;font-size:12px;font-weight:700;border-radius:9px;color:var(--muted)}
+.seg button.on{background:var(--accent);color:var(--ink)}

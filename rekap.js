@@ -297,24 +297,36 @@
     rows.push([{ v: bpp ? data.anggota.length + ' anggota' : (info.nama || '') + (info.nip ? ' · NIP ' + info.nip : '') + (data.bpp ? ' · BPP ' + data.bpp : ''), s: 7 }]);
     rows.push([{ v: 'Periode ' + dmy(data.from) + ' s.d. ' + dmy(data.to), s: 7 }]);
     rows.push([]);
-    const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(['Ke-', 'Nama petani', 'Nama poktan', 'Desa', 'Jumlah screenshot']);
+    // Isian PM-AAS lengkap (sama urutannya kayak di G-form, kolom tanggal nggak ikut)
+    const PK = [['kec', 'Kecamatan', 16], ['prod', 'Produktivitas (ton/ha)', 12], ['ltanam', 'Luas tanam (ha)', 11], ['lpanen', 'Luas panen (ha)', 11], ['olah', 'Olah lahan (ha)', 11],
+      ['herb', 'Herbisida (ha)', 11], ['dolo', 'Dolomit (ha)', 11], ['porg', 'Pupuk organik (ha)', 11], ['panorg', 'Pupuk anorganik (ha)', 11], ['psil', 'Pupuk silika (ha)', 11],
+      ['hama', 'Hama dominan', 24], ['peny', 'Penyakit dominan', 24], ['ub1', 'Ubinan 1 (ton/ha)', 10], ['ub2', 'Ubinan 2 (ton/ha)', 10], ['ub3', 'Ubinan 3 (ton/ha)', 10],
+      ['yorg', 'Organik', 9], ['yrapat', 'Tanam rapat', 9], ['ytabela', 'Tabela', 9], ['ynpk', 'Pupuk NPK', 9], ['yurea', 'Pupuk urea', 9], ['ysil', 'Silika', 9], ['cat', 'Catatan lapang', 28]];
+    const JUMLAH = ['ltanam', 'lpanen', 'olah', 'herb', 'dolo', 'porg', 'panorg', 'psil'];
+    const ang = (v) => { const n = Number(String(v == null ? '' : v).replace(',', '.')); return String(v || '').trim() !== '' && isFinite(n) ? n : null; };
+    const head = ['Tanggal'].concat(bpp ? kolNama(data) : []).concat(['Ke-', 'Nama petani', 'Nama poktan', 'Desa']).concat(PK.map((x) => x[1])).concat(['Jumlah screenshot']);
     rows.push(head.map(H));
     L.forEach(function (k) {
       const ag = nama[low(k.user)] || {};
-      rows.push([dmy(k.date)].concat(bpp ? isiNama(data, ag, k.user) : []).concat([k.no, k.petani || '-', k.poktan || '-', k.desa || '-', Number(k.ss) || 0]));
+      rows.push([dmy(k.date)].concat(bpp ? isiNama(data, ag, k.user) : []).concat([k.no, k.petani || '-', k.poktan || '-', k.desa || '-'])
+        .concat(PK.map(function (x) { const v = k[x[0]]; if (x[0] === 'kec' || x[0] === 'hama' || x[0] === 'peny' || x[0] === 'cat' || /^y/.test(x[0])) return v || ''; const n = ang(v); return n == null ? '' : n; }))
+        .concat([Number(k.ss) || 0]));
     });
     if (!L.length) rows.push([{ v: 'Belum ada entri PMAAS di periode ini', s: 7 }]);
     rows.push([]);
-    const lead = head.length - 1;
-    const isi = (lbl, jml, ss) => { const r = [T(lbl)]; for (let i = 1; i < lead; i++) r.push(T(i === lead - 1 ? jml + ' petani' : '')); r.push(TN(ss)); rows.push(r); };
-    const jumlahDari = (list) => [list.length, list.reduce((a, k) => a + (Number(k.ss) || 0), 0)];
+    const lead = 1 + (bpp ? kolNama(data).length : 0) + 4; // Tanggal, nama..., Ke-, petani, poktan, desa
+    const isi = function (lbl, list) {
+      const r = [T(lbl)];
+      for (let i = 1; i < lead; i++) r.push(T(i === lead - 1 ? list.length + ' petani' : ''));
+      PK.forEach(function (x) { if (JUMLAH.indexOf(x[0]) >= 0) { const t = list.reduce((a, k) => a + (ang(k[x[0]]) || 0), 0); r.push(TN(Math.round(t * 1000) / 1000)); } else r.push(T('')); });
+      r.push(TN(list.reduce((a, k) => a + (Number(k.ss) || 0), 0)));
+      rows.push(r);
+    };
     if (bpp) {
-      data.anggota.forEach(function (ag) { const t = jumlahDari(L.filter((k) => low(k.user) === low(ag.username))); isi('Total ' + ag.nama, t[0], t[1]); });
-      const t = jumlahDari(L); isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), t[0], t[1]);
-    } else {
-      const t = jumlahDari(L); isi('TOTAL', t[0], t[1]);
-    }
-    const widths = [13].concat(bpp ? lebarNama(data) : []).concat([6, 26, 22, 16, 18]);
+      data.anggota.forEach(function (ag) { isi('Total ' + ag.nama, L.filter((k) => low(k.user) === low(ag.username))); });
+      isi((data.kab ? 'TOTAL KABUPATEN' : 'TOTAL BPP'), L);
+    } else isi('TOTAL', L);
+    const widths = [13].concat(bpp ? lebarNama(data) : []).concat([6, 26, 22, 16]).concat(PK.map((x) => x[2])).concat([18]);
     return { name: 'PMAAS', rows: rows, widths: widths, freeze: 5 };
   }
 
